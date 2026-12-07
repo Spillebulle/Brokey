@@ -35,8 +35,8 @@ PackageManager and its search from the Store's own endpoint; features are read
 from WMI, because DISM will not list them for a user who is not elevated.
 `brokey-helper` runs on Windows too, elevated through `ShellExecuteEx` and
 answering on a pair of named pipes, so installing, updating and removing
-work there. `README.md`'s "What is not there yet" is the
-user-facing list and is kept honest.
+work there. The README has no "not there yet" list (STYLE-GUIDE §17.1, the
+owner, 2026-12-07): what is missing is said in the interface and in issues.
 
 The house reference for conventions is `../Muster` and `../Umber` (Rust
 workspaces with the same release shape, the same updater rules, the same
