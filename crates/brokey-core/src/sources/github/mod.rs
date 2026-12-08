@@ -61,6 +61,14 @@ const SEARCH_MAX_AGE: Duration = Duration::from_secs(120);
 const RELEASE_MAX_AGE: Duration = Duration::from_secs(30 * 60);
 /// How many of a search's repositories get a release look-up.
 const LOOKUPS: usize = 8;
+/// The family's own applications. A search by name sorts by stars, and Umber,
+/// Muster, Heft and Windup share their names with older, starrier repositories,
+/// so none of them reached the fifteen a search returns (checked 2026-12-08)
+/// and their READMEs could not say "search for it in Brokey". The owner's public
+/// repositories are listed once a day, on the core limit rather than the search
+/// one, and a name match goes before the starred results.
+const HOUSE_OWNER: &str = "Spillebulle";
+const HOUSE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 pub const RATE_LIMITED: &str = "GitHub is rate-limiting searches; try again in a minute.";
 
 /// A repository as the search and repository endpoints describe it.
@@ -635,6 +643,20 @@ impl Github {
         Ok(Some(text))
     }
 
+    /// The family's repositories matching `term`. A failure here costs only
+    /// the family's place at the top, never the search.
+    fn house(&self, term: &str) -> Vec<Repo> {
+        let url = format!("{API}/users/{HOUSE_OWNER}/repos?type=owner&per_page=100");
+        match self.fetch_json::<Vec<Repo>>(&url, HOUSE_MAX_AGE) {
+            Ok(Some(repos)) => house_matches(repos, term),
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                log::warn!("{HOUSE_OWNER}'s repositories: {}", e.message);
+                Vec::new()
+            }
+        }
+    }
+
     fn fetch_json<T: serde::de::DeserializeOwned>(
         &self,
         url: &str,
@@ -774,6 +796,33 @@ fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
 }
 
 /// The search endpoint's answer, parsed. Public so fixtures can feed it.
+/// The family's repositories a search term names: the whole name or its start,
+/// case aside. Not "contains", or two letters would bring every one of them.
+pub fn house_matches(repos: Vec<Repo>, term: &str) -> Vec<Repo> {
+    let term = term.trim().to_lowercase();
+    if term.is_empty() {
+        return Vec::new();
+    }
+    repos
+        .into_iter()
+        .filter(|r| r.name.to_lowercase().starts_with(&term))
+        .collect()
+}
+
+/// The family's matches first, then the starred results not already there.
+pub fn merge_house(house: Vec<Repo>, found: Vec<Repo>) -> Vec<Repo> {
+    let mut out = house;
+    for repo in found {
+        if !out
+            .iter()
+            .any(|h| h.full_name.eq_ignore_ascii_case(&repo.full_name))
+        {
+            out.push(repo);
+        }
+    }
+    out
+}
+
 pub fn parse_search(text: &str) -> Result<Vec<Repo>> {
     parse::<SearchAnswer>(text).map(|a| a.items)
 }
@@ -826,7 +875,7 @@ impl Source for Github {
         let Some(text) = self.fetch(&url, SEARCH_MAX_AGE)? else {
             return Ok(Vec::new());
         };
-        let repos: Vec<Repo> = parse_search(&text)?
+        let repos: Vec<Repo> = merge_house(self.house(term), parse_search(&text)?)
             .into_iter()
             .take(LOOKUPS.min(query.limit.max(1)))
             .collect();
@@ -1112,6 +1161,30 @@ mod tests {
         assert_eq!(thousands(12_171), "12\u{2009}171");
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1_000_000), "1\u{2009}000\u{2009}000");
+    }
+
+    #[test]
+    fn the_familys_own_apps_come_first() {
+        let repo = |full: &str| Repo {
+            full_name: full.to_string(),
+            name: full.rsplit('/').next().unwrap().to_string(),
+            ..Repo::default()
+        };
+        let house = vec![
+            repo("Spillebulle/Umber"),
+            repo("Spillebulle/Muster"),
+            repo("Spillebulle/Brokey"),
+        ];
+        let hits = house_matches(house.clone(), " umber ");
+        assert_eq!(hits, vec![repo("Spillebulle/Umber")]);
+        assert_eq!(house_matches(house.clone(), "MUS").len(), 1);
+        assert!(house_matches(house.clone(), "ber").is_empty());
+        assert!(house_matches(house, "").is_empty());
+        let merged = merge_house(hits, vec![repo("someone/umber"), repo("spillebulle/umber")]);
+        assert_eq!(
+            merged,
+            vec![repo("Spillebulle/Umber"), repo("someone/umber")]
+        );
     }
 
     #[test]
