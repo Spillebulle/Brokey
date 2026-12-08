@@ -2,6 +2,10 @@
 
 Newest first. Each section is the release's notes, published verbatim.
 
+## 0.1.9
+
+- Searching GitHub finds Spillebulle's own applications by name, such as Umber, Muster, Heft and Windup, and lists them first. Before, a search for one of them could miss it among better-known repositories with similar names.
+
 ## 0.1.8
 
 - Removing an application on Windows clears what its uninstaller left behind. Brokey notes where the application lives before the uninstaller runs, waits until it has really finished, then lists its leftover folders, registry keys, shortcuts, services, scheduled tasks and firewall rules, each marked Certain, Likely, Possible or Your data. Only Certain and Likely are ticked, and save games and documents never are. Anything another installed application still uses is kept, and the list says so. Folders OneDrive syncs are never offered. A Steam game's leftovers are looked for in its own library folder, found through Steam's library list, and nothing of Steam's or of another game's is ever on its list.
