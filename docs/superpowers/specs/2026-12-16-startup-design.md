@@ -163,14 +163,37 @@ This is a pure function of the entry and what Brokey knows about the
 machine, with a fixture where each rule fires and one where it must not, as
 `group.rs` is tested.
 
-- **Windows' own:** a program inside `%SystemRoot%` whose file is signed by
-  Microsoft, or a task under `\Microsoft\Windows\`. Brokey's call: programs
-  under `System32\DriverStore`, and unsigned or third-party files dropped
-  into System32, count as **yours**, because vendor services such as
-  NVIDIA's, Intel's and Realtek's live there. The helper asks the same
-  function, so the page and the closed list always agree. Microsoft's applications that are not part of
-  Windows, such as OneDrive, Edge's updater and Teams, count as **yours**,
-  because they are exactly what the owner wants to see.
+- **Windows' own** is decided first by who can write the registration
+  (the controller's ruling, 2026-12-16). An entry can be Windows' own only
+  if writing its registration needs Administrator. Anything the user can
+  register can point at a Microsoft-signed program in System32 with
+  arguments of its choosing, and an entry judged Windows' own is hidden
+  and locked, which is where such a thing would want to be.
+  - **Never Windows' own**, whatever it runs: `HKCU` `Run`, `RunOnce`,
+    Command Processor `AutoRun` and policy scripts, the user's Startup
+    folder, PowerShell profiles in Documents, every Store app's startup
+    task (registered per user), tasks the user owns, and every task
+    outside `\Microsoft\Windows\`.
+  - **May be Windows' own:** `HKLM` entries, the common Startup folder,
+    services, `HKLM` Winlogon, machine policy scripts and tasks under
+    `\Microsoft\Windows\`. Each of these is Windows' own only when every
+    program it runs lies inside the Windows folder (as
+    `GetSystemWindowsDirectoryW` reports it, never the environment), outside
+    the parts a standard user can write to and outside
+    `System32\DriverStore`, and is verified as signed by Microsoft. A host
+    (an interpreter, `rundll32`, `regsvr32`, `msiexec`, `conhost`, `explorer`
+    with arguments) must also be told to run only such files. A task under
+    `\Microsoft\Windows\` that starts no program passes on its
+    registration alone.
+  - Malware with Administrator rights is out of scope: it can hide from
+    anything.
+
+  Brokey's call: vendor services such as NVIDIA's, Intel's and Realtek's,
+  which live in `DriverStore`, and unsigned or third-party files in
+  System32 count as **yours**. So do Microsoft's applications that are not
+  part of Windows, such as OneDrive, Edge's updater, Office and Teams,
+  because they are exactly what the owner wants to see. The helper asks the
+  same function, so the page and the closed list always agree.
 - **The system's own on Linux:**
   - system services and globally enabled user services that the
     distribution's presets enable (`/usr/lib/systemd/system-preset` and

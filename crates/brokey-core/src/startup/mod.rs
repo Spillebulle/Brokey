@@ -106,6 +106,17 @@ pub struct Raw {
     /// A policy holds this entry (a Store app disabled by policy): locked
     /// whoever the owner is.
     pub policy_locked: bool,
+    /// Further programs the entry runs: a scheduled task's other actions.
+    pub also: Vec<Action>,
+}
+
+/// One more program an entry runs, as `program`, `args` and `signer` are
+/// for the first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Action {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub signer: Option<String>,
 }
 
 impl Raw {
@@ -133,6 +144,7 @@ impl Raw {
             linux: None,
             facts: Vec::new(),
             policy_locked: false,
+            also: Vec::new(),
         }
     }
 }
@@ -364,6 +376,7 @@ mod tests {
             Location::Task("\\Microsoft\\Windows\\Defender\\Scan".into()),
         );
         task.program = Some(PathBuf::from("C:\\Windows\\System32\\x.exe"));
+        task.signer = Some("Microsoft Windows".into());
         let mut ps = raw("Script");
         ps.program = Some(PathBuf::from("powershell.exe"));
         ps.args = vec!["-File".into(), "C:\\x\\a.ps1".into()];

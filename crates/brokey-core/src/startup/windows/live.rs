@@ -852,10 +852,9 @@ impl StartupView for LiveStartupView {
         // is, and nothing shows it elsewhere yet. Verifying costs up to half
         // a second for a large program, so it is done only where it counts,
         // judged by the same test `windows_own` uses.
-        let root = self
-            .env("SystemRoot")
-            .unwrap_or_else(|| r"C:\Windows".into());
-        let found = if crate::startup::classify::inside_system_root(program, Path::new(&root)) {
+        let found = if let Some(root) = self.windows_folder()
+            && crate::startup::classify::inside_system_root(program, &root)
+        {
             sign::verified(program)
         } else {
             None
@@ -945,6 +944,17 @@ impl StartupView for LiveStartupView {
 
     fn env(&self, name: &str) -> Option<String> {
         std::env::var(name).ok().filter(|v| !v.is_empty())
+    }
+
+    fn windows_folder(&self) -> Option<PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+        let mut buf = vec![0u16; 520];
+        // SAFETY: the buffer and its length go together; the call writes at
+        // most that many units and returns how many it wrote.
+        let len = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
+        (len > 0 && (len as usize) < buf.len())
+            .then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize])))
     }
 
     /// Through the time zone's rules for that date, so a summer date gets

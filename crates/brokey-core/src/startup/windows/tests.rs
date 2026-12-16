@@ -432,8 +432,8 @@ fn live_startup_reads_this_machine() {
     let mut unreadable = Vec::new();
     let raws = read_windows(&view, &mut unreadable);
     let took = started.elapsed();
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let entries = assemble(raws.clone(), &|_| None, Platform::Windows, Path::new(&root));
+    let root = view.windows_folder().expect("the Windows folder");
+    let entries = assemble(raws.clone(), &|_| None, Platform::Windows, &root);
     let mut counts = std::collections::BTreeMap::new();
     for e in &entries {
         *counts.entry(format!("{:?}", e.kind)).or_insert(0) += 1;
@@ -459,4 +459,41 @@ fn live_startup_reads_this_machine() {
     println!("total: {} in {took:?}", entries.len());
     println!("unreadable: {unreadable:?}");
     assert!(!entries.is_empty());
+}
+
+#[test]
+fn the_windows_folder_is_the_systems_and_bare_modules_are_found_there() {
+    let view = FixtureStartupView::from_json(
+        r#"{
+            "env": {"SystemRoot": "C:\\Evil", "windir": "C:\\Evil"},
+            "windows": "C:\\Windows",
+            "registry": {"Hklm": {"Software\\Microsoft\\Windows\\CurrentVersion\\Run": {
+                "values": [
+                    ["Panel", {"sz": "rundll32 shell32.dll,Control_RunDLL"}],
+                    ["Gone", {"sz": "rundll32 nothere,Run"}]
+                ]
+            }}},
+            "exists": [
+                "C:\\Windows\\System32\\rundll32.exe",
+                "C:\\Windows\\System32\\shell32.dll",
+                "C:\\Evil\\System32\\rundll32.exe"
+            ],
+            "signers": {"C:\\Windows\\System32\\rundll32.exe": "Microsoft Windows"}
+        }"#,
+    );
+    let mut unreadable = Vec::new();
+    let raws = read_windows(&view, &mut unreadable);
+    let panel = named(&raws, "Panel");
+    assert_eq!(panel.program, p(r"C:\Windows\System32\rundll32.exe"));
+    assert_eq!(
+        panel.args,
+        vec![r"C:\Windows\System32\shell32.dll,Control_RunDLL"]
+    );
+    let entries = assemble(raws, &|_| None, Platform::Windows, Path::new(r"C:\Windows"));
+    let system = |name: &str| entries.iter().find(|e| e.name == name).unwrap().system;
+    assert!(system("Panel"));
+    assert!(
+        !system("Gone"),
+        "a module that is not in System32 is not Windows'"
+    );
 }

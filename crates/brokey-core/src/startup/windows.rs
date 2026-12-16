@@ -68,8 +68,14 @@ pub fn read_windows(view: &dyn StartupView, unreadable: &mut Vec<String>) -> Vec
     out
 }
 
-/// The signer and the publisher, for a program that is there.
+/// The signer and the publisher, for a program that is there, and the
+/// signer of every further program it runs.
 fn about_the_program(view: &dyn StartupView, raw: &mut Raw) {
+    for action in &mut raw.also {
+        if view.exists(&action.program) {
+            action.signer = view.signer(&action.program);
+        }
+    }
     let Some(program) = raw.program.clone() else {
         return;
     };
@@ -135,10 +141,52 @@ fn plural(n: u32, one: &str, many: &str) -> String {
 }
 
 /// `C:\Windows`, or the usual place when the environment does not say.
+/// The Windows folder as the system reports it, never as the environment
+/// says: a user can set `SystemRoot` in `HKCU\Environment`.
 fn system_root(view: &dyn StartupView) -> String {
-    view.env("SystemRoot")
-        .or_else(|| view.env("windir"))
+    view.windows_folder()
+        .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| r"C:\Windows".to_string())
+}
+
+/// A module given to `rundll32` or `regsvr32` by name alone is loaded from
+/// System32 first, since that is where both live. When it is there, write
+/// it out as that path, so the rules judge the file that runs.
+fn resolve_modules(view: &dyn StartupView, program: &Path, args: &mut [String]) {
+    let stem = super::scripts::file_stem(&program.to_string_lossy());
+    let modules = match stem.as_str() {
+        "rundll32" => 1,
+        "regsvr32" => usize::MAX,
+        _ => return,
+    };
+    let root = system_root(view);
+    let mut seen = 0;
+    for arg in args.iter_mut() {
+        if seen >= modules {
+            break;
+        }
+        let word = arg.trim().trim_matches('"');
+        if word.is_empty() || word.starts_with('-') || word.starts_with('/') {
+            continue;
+        }
+        seen += 1;
+        if has_separator(word) {
+            continue;
+        }
+        let (name, rest) = match word.split_once(',') {
+            Some((name, rest)) => (name, format!(",{rest}")),
+            None => (word, String::new()),
+        };
+        let name = if name.contains('.') {
+            name.to_string()
+        } else {
+            format!("{name}.dll")
+        };
+        let path = format!(r"{root}\System32\{name}");
+        if view.exists(Path::new(&path)) {
+            *arg = format!("{path}{rest}");
+        }
+    }
 }
 
 fn has_separator(s: &str) -> bool {
@@ -194,10 +242,30 @@ fn found_bare(view: &dyn StartupView, program: PathBuf) -> PathBuf {
 }
 
 fn set_program(view: &dyn StartupView, raw: &mut Raw, command: &str) {
-    if let Some((program, args)) = program_of(view, command) {
+    if let Some((program, mut args)) = program_of(view, command) {
+        resolve_modules(view, &program, &mut args);
         raw.program = Some(program);
         raw.args = args;
     }
+}
+
+/// A scheduled task's action: its path is the program as it is, expanded,
+/// and only its arguments are split.
+fn action_program(
+    view: &dyn StartupView,
+    path: &str,
+    arguments: &str,
+) -> Option<(PathBuf, Vec<String>)> {
+    let env = |name: &str| view.env(name);
+    let path = expand(path, &env);
+    let path = path.trim().trim_matches('"').trim();
+    if path.is_empty() {
+        return None;
+    }
+    let program = found_bare(view, PathBuf::from(path));
+    let mut args = split_args(&expand(arguments, &env));
+    resolve_modules(view, &program, &mut args);
+    Some((program, args))
 }
 
 /// Arguments as a list, split as Windows splits a command line.
@@ -826,13 +894,19 @@ fn task_raw(view: &dyn StartupView, task: &TaskInfo) -> Option<Raw> {
     raw.on = task.enabled;
     // The scheduler keeps the program and its arguments apart, so the path
     // is the program as it is, expanded, and only the arguments are split.
-    if let Some(action) = task.actions.first() {
-        let env = |name: &str| view.env(name);
-        let path = expand(&action.path, &env);
-        let path = path.trim().trim_matches('"').trim();
-        if !path.is_empty() {
-            raw.program = Some(found_bare(view, PathBuf::from(path)));
-            raw.args = split_args(&expand(&action.arguments, &env));
+    if let Some(action) = task.actions.first()
+        && let Some((program, args)) = action_program(view, &action.path, &action.arguments)
+    {
+        raw.program = Some(program);
+        raw.args = args;
+    }
+    for action in task.actions.iter().skip(1) {
+        if let Some((program, args)) = action_program(view, &action.path, &action.arguments) {
+            raw.also.push(super::Action {
+                program,
+                args,
+                signer: None,
+            });
         }
     }
     let when = |label: &str, delay: Option<&String>| match delay.and_then(|d| delay_text(d)) {

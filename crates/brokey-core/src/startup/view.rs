@@ -165,6 +165,10 @@ pub trait StartupView {
     /// A UTC FILETIME as the same instant in this machine's local time, so
     /// that every time the page shows is local, as the Task Scheduler's are.
     fn to_local(&self, utc_filetime: u64) -> Option<u64>;
+    /// The Windows folder as the system reports it
+    /// (`GetSystemWindowsDirectoryW`), never from the environment, which the
+    /// user can change. Used for every judgement about Windows' own files.
+    fn windows_folder(&self) -> Option<PathBuf>;
 }
 
 /// A value in a snapshot. Binary is written as hex, so a `StartupApproved`
@@ -230,6 +234,8 @@ struct Snapshot {
     unreadable_store_tasks: u32,
     /// Local time's offset from UTC, in minutes.
     utc_offset_minutes: i64,
+    /// The Windows folder the system reports.
+    windows: Option<String>,
 }
 
 /// A Windows machine described in JSON, for tests.
@@ -248,6 +254,7 @@ pub struct FixtureStartupView {
     tasks: Listed<TaskInfo>,
     store_tasks: Listed<StoreTask>,
     utc_offset_minutes: i64,
+    windows: Option<String>,
 }
 
 /// Windows paths and keys compare without regard to case or to which slash.
@@ -310,6 +317,7 @@ impl FixtureStartupView {
                 unreadable: snap.unreadable_store_tasks,
             },
             utc_offset_minutes: snap.utc_offset_minutes,
+            windows: snap.windows,
         }
     }
 
@@ -399,6 +407,10 @@ impl StartupView for FixtureStartupView {
 
     fn env(&self, name: &str) -> Option<String> {
         self.env.get(&name.to_lowercase()).cloned()
+    }
+
+    fn windows_folder(&self) -> Option<PathBuf> {
+        self.windows.as_ref().map(PathBuf::from)
     }
 
     fn to_local(&self, utc_filetime: u64) -> Option<u64> {
