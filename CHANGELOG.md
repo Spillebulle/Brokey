@@ -2,6 +2,15 @@
 
 Newest first. Each section is the release's notes, published verbatim.
 
+## 0.1.10
+
+- A new Startup page lists everything that starts by itself when you sign in or the machine starts. On Windows that is the Run keys, the Startup folders, Store apps, scheduled tasks, services and logon scripts, some of which Task Manager does not show; on Linux, autostart entries, user and system services and timers, and login scripts.
+- Each entry says which installed application it belongs to, with that application's icon and a link to its page, and whether it is running now.
+- An entry you may change has a switch. Switching off deletes nothing and on Windows writes the same value Task Manager does, so the two agree. A service is set to start manually rather than disabled, and Brokey remembers how it started, so switching it on restores exactly that.
+- What Windows or your distribution starts itself is hidden behind Show Windows' own (Show the system's own on Linux) and stays locked when shown. Store apps are listed with their state and are switched in Windows Settings for now.
+- Brokey asks for Administrator, or for your password on Linux, once per window rather than for every change. After the first time it keeps its helper until you close Brokey, and still checks every change against its list of what may run.
+- `brokey startup` lists the same entries in a terminal; `brokey startup --all` includes the system's own.
+
 ## 0.1.9
 
 - Searching GitHub finds Spillebulle's own applications by name, such as Umber, Muster, Heft and Windup, and lists them first. Before, a search for one of them could miss it among better-known repositories with similar names.
