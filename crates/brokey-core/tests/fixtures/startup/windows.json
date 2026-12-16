@@ -1,0 +1,283 @@
+{
+  "env": {
+    "SystemRoot": "C:\\Windows",
+    "windir": "C:\\Windows",
+    "ProgramFiles": "C:\\Program Files",
+    "ProgramFiles(x86)": "C:\\Program Files (x86)",
+    "LOCALAPPDATA": "C:\\Users\\me\\AppData\\Local",
+    "APPDATA": "C:\\Users\\me\\AppData\\Roaming",
+    "USERPROFILE": "C:\\Users\\me"
+  },
+  "folders": {
+    "user": "C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
+    "common": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
+    "documents": "C:\\Users\\me\\Documents"
+  },
+  "registry": {
+    "Hkcu": {
+      "Software\\Microsoft\\Windows\\CurrentVersion\\Run": {
+        "values": [
+          ["Steam", {"sz": "\"C:\\Program Files (x86)\\Steam\\steam.exe\" -silent"}],
+          ["Helper", {"expand_sz": "%LOCALAPPDATA%\\Helper\\helper.exe --tray"}],
+          ["Gone", {"sz": "\"C:\\Program Files\\Gone\\gone.exe\""}],
+          ["NVIDIA Broadcast ", {"sz": "\"C:\\Program Files\\NVIDIA Corporation\\NVIDIA Broadcast\\NVIDIA Broadcast.exe\" --launch-hidden"}],
+          ["Empty", {"sz": ""}],
+          ["Number", {"dword": 1}]
+        ]
+      },
+      "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run": {
+        "values": [
+          ["Steam", {"binary": "020000000000000000000000"}],
+          ["Helper", {"binary": "03000000DBE461C06B81DB01"}]
+        ]
+      },
+      "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder": {
+        "values": [
+          ["mount.ps1", {"binary": "030000003D08CAC106A1DC01"}]
+        ]
+      },
+      "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce": {
+        "values": [
+          ["Cleanup", {"sz": "\"C:\\Users\\me\\AppData\\Local\\Temp\\cleanup.exe\" /once"}]
+        ]
+      },
+      "Software\\Microsoft\\Command Processor": {
+        "values": [
+          ["CompletionChar", {"dword": 9}],
+          ["AutoRun", {"sz": "C:\\Users\\me\\init.cmd"}]
+        ]
+      },
+      "Software\\Microsoft\\Windows\\CurrentVersion\\Group Policy\\Scripts\\Logon": {
+        "subkeys": ["0"]
+      },
+      "Software\\Microsoft\\Windows\\CurrentVersion\\Group Policy\\Scripts\\Logon\\0": {
+        "values": [
+          ["FileSysPath", {"sz": "C:\\Windows\\System32\\GroupPolicy\\User"}]
+        ],
+        "subkeys": ["0"]
+      },
+      "Software\\Microsoft\\Windows\\CurrentVersion\\Group Policy\\Scripts\\Logon\\0\\0": {
+        "values": [
+          ["Script", {"sz": "logon.bat"}],
+          ["Parameters", {"sz": "/quiet"}]
+        ]
+      },
+      "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\SystemAppData\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0\\SpotifyStartupTask": {
+        "values": [["State", {"dword": 1}]]
+      },
+      "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\SystemAppData\\MSTeams_8wekyb3d8bbwe\\TeamsTfwStartupTask": {
+        "values": [["State", {"dword": 4}]]
+      }
+    },
+    "Hklm": {
+      "Software\\Microsoft\\Windows\\CurrentVersion\\Run": {
+        "values": [
+          ["SecurityHealth", {"expand_sz": "%windir%\\system32\\SecurityHealthSystray.exe"}],
+          ["ToolBox", {"sz": "C:\\Program Files\\Tool Box\\tool.exe /min"}]
+        ]
+      },
+      "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run": {
+        "values": [
+          ["SecurityHealth", {"binary": "070000009DF84FBE6B81DB01"}]
+        ]
+      },
+      "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32": {
+        "values": [
+          ["SunJavaUpdateSched", {"binary": "03000000A9C8402BC4FDDC01"}]
+        ]
+      },
+      "Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon": {
+        "values": [
+          ["Userinit", {"sz": "C:\\Windows\\system32\\userinit.exe,C:\\Users\\Public\\extra.exe,"}],
+          ["Shell", {"sz": "explorer.exe"}]
+        ]
+      },
+      "Software\\Microsoft\\Windows\\CurrentVersion\\Group Policy\\Scripts\\Startup": {
+        "subkeys": ["0"]
+      },
+      "Software\\Microsoft\\Windows\\CurrentVersion\\Group Policy\\Scripts\\Startup\\0": {
+        "values": [
+          ["FileSysPath", {"sz": "C:\\Windows\\System32\\GroupPolicy\\Machine"}]
+        ],
+        "subkeys": ["0"]
+      },
+      "Software\\Microsoft\\Windows\\CurrentVersion\\Group Policy\\Scripts\\Startup\\0\\0": {
+        "values": [
+          ["Script", {"sz": "C:\\Scripts\\boot.cmd"}],
+          ["Parameters", {"sz": ""}]
+        ]
+      }
+    },
+    "Hklm32": {
+      "Software\\Microsoft\\Windows\\CurrentVersion\\Run": {
+        "values": [
+          ["SunJavaUpdateSched", {"sz": "C:\\Program Files (x86)\\Common Files\\Java\\Java Update\\jusched.exe"}]
+        ]
+      }
+    }
+  },
+  "dirs": {
+    "C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup": [
+      "desktop.ini",
+      "Old App.lnk",
+      "mount.ps1"
+    ],
+    "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup": []
+  },
+  "shortcuts": {
+    "C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Old App.lnk": [
+      "C:\\Program Files\\Old App\\old.exe",
+      ["--quiet"]
+    ]
+  },
+  "files": {
+    "C:\\Windows\\System32\\GroupPolicy\\User\\Scripts\\scripts.ini": "\r\n[Logon]\r\n0CmdLine=logon.bat\r\n0Parameters=/quiet\r\n[Logoff]\r\n0CmdLine=bye.bat\r\n0Parameters=\r\n",
+    "C:\\Users\\me\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1": "Set-Alias ll Get-ChildItem\r\n"
+  },
+  "exists": [
+    "C:\\Program Files (x86)\\Steam\\steam.exe",
+    "C:\\Users\\me\\AppData\\Local\\Helper\\helper.exe",
+    "C:\\Program Files\\NVIDIA Corporation\\NVIDIA Broadcast\\NVIDIA Broadcast.exe",
+    "C:\\Users\\me\\AppData\\Local\\Temp\\cleanup.exe",
+    "C:\\Windows\\System32\\SecurityHealthSystray.exe",
+    "C:\\Program Files\\Tool Box\\tool.exe",
+    "C:\\Program Files (x86)\\Common Files\\Java\\Java Update\\jusched.exe",
+    "C:\\Users\\me\\init.cmd",
+    "C:\\Users\\Public\\extra.exe",
+    "C:\\Windows\\System32\\userinit.exe",
+    "C:\\Windows\\System32\\GroupPolicy\\User\\Scripts\\Logon\\logon.bat",
+    "C:\\Scripts\\boot.cmd",
+    "C:\\Windows\\System32\\svchost.exe",
+    "C:\\Windows\\System32\\DriverStore\\FileRepository\\nv_dispi.inf_amd64_1\\Display.NvContainer\\NVDisplay.Container.exe",
+    "C:\\Program Files\\Acme\\updater.exe",
+    "C:\\Windows\\System32\\sihost.exe",
+    "C:\\Program Files\\Vendor\\upd.exe",
+    "C:\\Program Files\\WindowsApps\\SpotifyAB.SpotifyMusic_1.0.0.0_x64__zpdnekdrzrea0\\Spotify.exe",
+    "C:\\Program Files\\WindowsApps\\MSTeams_1.0.0.0_x64__8wekyb3d8bbwe\\ms-teams.exe"
+  ],
+  "signers": {
+    "C:\\Program Files (x86)\\Steam\\steam.exe": "Valve Corp.",
+    "C:\\Windows\\System32\\SecurityHealthSystray.exe": "Microsoft Windows",
+    "C:\\Windows\\System32\\svchost.exe": "Microsoft Windows Publisher",
+    "C:\\Windows\\System32\\sihost.exe": "Microsoft Windows",
+    "C:\\Windows\\System32\\DriverStore\\FileRepository\\nv_dispi.inf_amd64_1\\Display.NvContainer\\NVDisplay.Container.exe": "NVIDIA Corporation"
+  },
+  "versions": {
+    "C:\\Program Files (x86)\\Steam\\steam.exe": {"company": "Valve Corporation", "description": "Steam", "version": "9.0.0.0"}
+  },
+  "services": [
+    {
+      "name": "NVDisplay.ContainerLocalSystem",
+      "display": "NVIDIA Display Container LS",
+      "description": "Container service for NVIDIA root features",
+      "image": "\"C:\\Windows\\System32\\DriverStore\\FileRepository\\nv_dispi.inf_amd64_1\\Display.NvContainer\\NVDisplay.Container.exe\" -s NVDisplay.ContainerLocalSystem",
+      "start": 2,
+      "account": "LocalSystem"
+    },
+    {
+      "name": "EventLog",
+      "display": "Windows Event Log",
+      "image": "%SystemRoot%\\System32\\svchost.exe -k LocalServiceNetworkRestricted -p",
+      "start": 2,
+      "delayed": true,
+      "account": "NT AUTHORITY\\LocalService"
+    },
+    {
+      "name": "AcmeUpdater",
+      "display": "Acme Updater",
+      "image": "\"C:\\Program Files\\Acme\\updater.exe\"",
+      "start": 3,
+      "was": "2-delayed",
+      "account": "LocalSystem"
+    },
+    {
+      "name": "AcmeHelper",
+      "display": "Acme Helper",
+      "image": "\"C:\\Program Files\\Acme\\helper.exe\"",
+      "start": 3,
+      "depends_on": ["AcmeUpdater"]
+    },
+    {
+      "name": "ManualSvc",
+      "image": "C:\\Windows\\System32\\manual.exe",
+      "start": 3
+    },
+    {
+      "name": "Disabled",
+      "image": "C:\\Windows\\System32\\disabled.exe",
+      "start": 4,
+      "was": "2"
+    },
+    {
+      "name": "nvlddmkm",
+      "image": "\\SystemRoot\\System32\\DriverStore\\FileRepository\\nv\\nvlddmkm.sys",
+      "start": 2,
+      "is_driver": true
+    }
+  ],
+  "tasks": [
+    {
+      "path": "\\Microsoft\\Windows\\Shell\\SignIn",
+      "enabled": true,
+      "triggers": [{"kind": "logon"}],
+      "actions": [{"path": "%windir%\\system32\\sihost.exe", "arguments": "/logon"}],
+      "author": "Microsoft Corporation",
+      "run_as": "Users"
+    },
+    {
+      "path": "\\Vendor\\Updater",
+      "enabled": true,
+      "triggers": [{"kind": "logon", "delay": "PT1M30S"}, {"kind": "other"}],
+      "actions": [
+        {"path": "C:\\Program Files\\Vendor\\upd.exe", "arguments": "/silent"},
+        {"path": "C:\\Program Files\\Vendor\\report.exe", "arguments": ""}
+      ],
+      "author": "Vendor",
+      "run_as": "PC\\me",
+      "last_run": "2026-12-15 08:01",
+      "last_result": 0,
+      "user_owned": true
+    },
+    {
+      "path": "\\Vendor\\Boot",
+      "enabled": false,
+      "triggers": [{"kind": "boot"}],
+      "actions": [{"path": "\"C:\\Program Files\\Vendor\\boot.exe\"", "arguments": ""}],
+      "run_as": "SYSTEM",
+      "last_result": -2147024894
+    },
+    {
+      "path": "\\Vendor\\Daily",
+      "enabled": true,
+      "triggers": [{"kind": "other"}],
+      "actions": [{"path": "C:\\Program Files\\Vendor\\daily.exe", "arguments": ""}]
+    }
+  ],
+  "unreadable_tasks": 2,
+  "store_tasks": [
+    {
+      "family": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0",
+      "task_id": "SpotifyStartupTask",
+      "display_name": "Spotify",
+      "package_name": "Spotify Music",
+      "publisher": "Spotify AB",
+      "exe": "C:\\Program Files\\WindowsApps\\SpotifyAB.SpotifyMusic_1.0.0.0_x64__zpdnekdrzrea0\\Spotify.exe",
+      "default_enabled": true
+    },
+    {
+      "family": "MSTeams_8wekyb3d8bbwe",
+      "task_id": "TeamsTfwStartupTask",
+      "package_name": "Microsoft Teams",
+      "publisher": "Microsoft Corporation",
+      "exe": "C:\\Program Files\\WindowsApps\\MSTeams_1.0.0.0_x64__8wekyb3d8bbwe\\ms-teams.exe",
+      "default_enabled": false
+    },
+    {
+      "family": "Claude_pzs8sxrjxfjjc",
+      "task_id": "ClaudeStartup",
+      "display_name": "Claude",
+      "exe": "C:\\Program Files\\WindowsApps\\Claude_1.0.0.0_x64__pzs8sxrjxfjjc\\Claude.exe",
+      "default_enabled": false
+    }
+  ]
+}

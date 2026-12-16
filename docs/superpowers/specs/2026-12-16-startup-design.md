@@ -87,7 +87,7 @@ whatever an ordinary user cannot read is counted rather than skipped.
 | Run key | `HKCU` and `HKLM` `Software\Microsoft\Windows\CurrentVersion\Run`, and `HKLM\Software\WOW6432Node\...\Run` | `...\Explorer\StartupApproved\Run` (and `Run32` for the 32-bit key) in the same hive. The first byte is `02` for on and `03` for off, and a missing value means on. This is what Task Manager reads and writes |
 | Startup folder | `shell:startup` and `shell:common startup`, each `.lnk` read with `sources/windows/shortcut.rs` | `StartupApproved\StartupFolder` in `HKCU` or `HKLM`, read the same way |
 | RunOnce | `HKCU` and `HKLM` `...\RunOnce` | Shown, never switchable: it runs once and removes itself |
-| Store app | The `windows.startupTask` extension in an installed package's manifest, through the same PackageManager reading `msix.rs` already does | The task's `State` under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\<family>\<task id>`. **To verify on a real machine** before building on it |
+| Store app | The `windows.startupTask` extension in an installed package's manifest, through the same PackageManager reading `msix.rs` already does | The task's `State` (a DWORD) under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\<family>\<task id>`: 0 and 1 are off, 2 is on, 3 and 4 are off and on by policy and locked. A task with no `State` yet takes the manifest's `Enabled`. The key and the values 0, 1 and 2 were read on the reference machine (see "To verify" below) |
 | Scheduled task (also refused by the helper under `\Microsoft\Windows\`) | Tasks with a logon or boot trigger, read through the Task Scheduler's COM interface (`ITaskService`). `cleanup/view/windows.rs` reads `System32\Tasks` directly, but an ordinary user cannot read most of that folder, which COM does not need | The task's `Enabled` |
 | Service | `HKLM\SYSTEM\CurrentControlSet\Services` where `Start` is 2 (automatic, with `DelayedAutostart` noted), and the type is a service rather than a driver. The reading in `cleanup/view/windows.rs` is the starting point | Automatic is on, Manual is off |
 
@@ -391,7 +391,24 @@ and the screenshots.
 ## To verify on a real machine first
 
 - That the Store startup task `State` value and its meanings are as above.
+  **Read on the reference machine, 2026-12-16, unelevated:** the key exists
+  as written for all 12 packages with a startup task, each with a `State`
+  DWORD. Seen: 0 (seven tasks, among them ones never switched on), 1
+  (four, each with a `LastDisabledTime` in Unix seconds beside it), 2 (one,
+  Intel's, which Task Manager shows as on). This agrees with the Windows
+  Runtime's `StartupTaskState` (0 Disabled, 1 DisabledByUser, 2 Enabled,
+  3 DisabledByPolicy, 4 EnabledByPolicy); 3 and 4 were not seen. There is
+  also a `UserEnabledStartupOnce` DWORD. Still to do by hand: switch one in
+  Settings > Apps > Startup and read the value again, and see whether
+  writing 2 over 1 (the user's own off) is honoured.
 - That Task Manager shows a change Brokey makes to `StartupApproved`, and
-  Brokey shows one Task Manager makes.
+  Brokey shows one Task Manager makes. **Read so far:** Task Manager's
+  values are 12 bytes as described; besides `02` and `03`, `HKLM`'s
+  `SecurityHealth` holds `07`, which is why an odd first byte is read as off
+  and an even one as on. `StartupApproved` keeps values for entries whose
+  `Run` value has gone; they are not entries. Still to do by hand: switch
+  an entry in Task Manager and read it again.
 - How many logon and boot tasks COM lists for an ordinary user compared
-  with an administrator.
+  with an administrator. **Unelevated:** COM lists 219 tasks, 44 of them
+  with an enabled logon or boot trigger, the same as `Get-ScheduledTask`
+  unelevated. The elevated count is still to compare.

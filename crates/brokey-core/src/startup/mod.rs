@@ -12,6 +12,8 @@ pub mod desktop;
 pub mod linux;
 pub mod scripts;
 pub mod units;
+pub mod view;
+pub mod windows;
 
 use crate::cleanup::view::Hive;
 use crate::{
@@ -23,6 +25,10 @@ pub use classify::{linux_system_own, locked, windows_own};
 pub use desktop::{hidden_override, is_brokey_override};
 pub use linux::{LinuxRoots, read_linux};
 pub use scripts::{preview, script_of};
+pub use view::{FixtureStartupView, StartupView};
+#[cfg(windows)]
+pub use windows::LiveStartupView;
+pub use windows::{approved, read_windows};
 
 /// What a Linux reader knows about an entry that the rules need.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -56,6 +62,14 @@ pub enum Location {
         value: String,
     },
     File(PathBuf),
+    /// One script in a Group Policy `scripts.ini` or `psscripts.ini`, which
+    /// can hold several: the file, its section (`Logon`, `Startup`) and the
+    /// number before `CmdLine`.
+    PolicyIni {
+        file: PathBuf,
+        section: String,
+        index: u32,
+    },
     Task(String),
     Service(String),
     StoreTask {
@@ -150,6 +164,15 @@ pub fn entry_id(kind: StartupKind, location: &Location) -> String {
             value.to_lowercase()
         ),
         Location::File(path) => path.to_string_lossy().into_owned(),
+        Location::PolicyIni {
+            file,
+            section,
+            index,
+        } => format!(
+            "{}#{}{index}",
+            file.to_string_lossy(),
+            section.to_lowercase()
+        ),
         Location::Task(path) => path.to_lowercase(),
         Location::Service(name) => name.to_lowercase(),
         Location::StoreTask { family, task } => {
