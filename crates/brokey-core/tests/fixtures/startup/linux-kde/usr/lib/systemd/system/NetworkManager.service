@@ -1,0 +1,7 @@
+[Unit]
+Description=Network Manager
+[Service]
+ExecStart=/usr/bin/NetworkManager --no-daemon
+[Install]
+WantedBy=multi-user.target
+Alias=dbus-org.freedesktop.NetworkManager.service

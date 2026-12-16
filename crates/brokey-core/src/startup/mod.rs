@@ -8,7 +8,10 @@
 //! program, so every rule is a fixture.
 
 pub mod classify;
+pub mod desktop;
+pub mod linux;
 pub mod scripts;
+pub mod units;
 
 use crate::cleanup::view::Hive;
 use crate::{
@@ -17,6 +20,8 @@ use crate::{
 use std::path::{Path, PathBuf};
 
 pub use classify::{linux_system_own, locked, windows_own};
+pub use desktop::{hidden_override, is_brokey_override};
+pub use linux::{LinuxRoots, read_linux};
 pub use scripts::{preview, script_of};
 
 /// What a Linux reader knows about an entry that the rules need.
@@ -37,6 +42,9 @@ pub struct LinuxFacts {
     /// Whether the package that owns the unit was installed explicitly.
     /// `None` when the package manager could not say.
     pub explicit: Option<bool>,
+    /// A sentence the reader gives for why this cannot be switched, which
+    /// wins over every other reason: a masked unit, a Plasma session script.
+    pub held: Option<String>,
 }
 
 /// Where an entry is registered.

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Power
+Exec=/usr/lib/gsd-power
+OnlyShowIn=GNOME;
+X-GNOME-AutoRestart=true

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Plasma
+Exec=plasmashell --no-respawn
+X-KDE-autostart-phase=1
+OnlyShowIn=KDE;

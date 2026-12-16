@@ -28,6 +28,7 @@ pub const GLOBAL_USER_UNIT: &str =
     "This service is turned on for every user of the machine, so Brokey does not switch it.";
 pub const DEPENDENCY: &str =
     "This was installed to support another package, so Brokey does not switch it.";
+pub const MASKED: &str = "Something else masked this unit. Brokey does not unmask it.";
 pub const POLICY_HOLDS: &str = "A policy holds this setting, so it cannot be changed here.";
 
 /// Normalise a Windows path for comparison: lower case, backslashes.
@@ -129,6 +130,9 @@ pub fn deny_listed(unit: &str) -> bool {
 /// Why an entry cannot be switched, or `None` when it can. `system` is the
 /// answer of [`windows_own`] or [`linux_system_own`] for this entry.
 pub fn locked(raw: &Raw, system: bool) -> Option<String> {
+    if let Some(held) = raw.linux.as_ref().and_then(|l| l.held.clone()) {
+        return Some(held);
+    }
     let fixed = match raw.kind {
         StartupKind::RunOnce => Some(RUN_ONCE),
         StartupKind::CmdAutoRun => Some(CMD_AUTORUN),
@@ -352,6 +356,16 @@ mod tests {
             Some(SYSTEM_OWN)
         );
         assert_eq!(locked(&kind_raw(StartupKind::RunKey), false), None);
+    }
+
+    #[test]
+    fn a_reason_the_reader_gives_wins() {
+        let mut r = kind_raw(StartupKind::UserUnit);
+        r.linux = Some(LinuxFacts {
+            held: Some(MASKED.to_string()),
+            ..Default::default()
+        });
+        assert_eq!(locked(&r, false).as_deref(), Some(MASKED));
     }
 
     #[test]

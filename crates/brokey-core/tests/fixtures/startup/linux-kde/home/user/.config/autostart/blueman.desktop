@@ -1,0 +1,7 @@
+[Desktop Entry]
+Hidden=true
+X-Brokey-Override=true
+Type=Application
+Name=Blueman Applet
+Exec=blueman-applet
+Comment=Bluetooth manager

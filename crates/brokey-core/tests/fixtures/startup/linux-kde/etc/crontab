@@ -1,0 +1,4 @@
+SHELL=/bin/sh
+# m h dom mon dow user command
+17 * * * * root run-parts /etc/cron.hourly
+@reboot root /usr/local/bin/warmup --quick

@@ -1,0 +1,6 @@
+[Unit]
+Description=PipeWire
+[Service]
+ExecStart=/usr/bin/pipewire
+[Install]
+WantedBy=default.target

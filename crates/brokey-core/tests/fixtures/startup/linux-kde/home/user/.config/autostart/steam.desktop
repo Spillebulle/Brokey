@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Steam
+Exec=/usr/bin/steam -silent %U
+Comment=Games

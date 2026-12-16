@@ -1,0 +1,4 @@
+# presets
+enable NetworkManager.service
+enable sddm.service
+disable *

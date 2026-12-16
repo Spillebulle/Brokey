@@ -1,0 +1,6 @@
+[Unit]
+Description=CUPS Scheduler
+[Service]
+ExecStart=/usr/bin/cupsd -l
+[Install]
+WantedBy=multi-user.target

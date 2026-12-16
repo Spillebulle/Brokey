@@ -1,0 +1,2 @@
+# no reboot lines here
+0 3 * * * root /bin/true

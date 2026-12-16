@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=mount-nas.sh
+Exec=sh /home/user/bin/mount-nas.sh
+X-KDE-AutostartScript=true

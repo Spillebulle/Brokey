@@ -1,0 +1,4 @@
+[Desktop Entry]
+Type=Application
+Name=Geary
+Exec=geary --gapplication-service

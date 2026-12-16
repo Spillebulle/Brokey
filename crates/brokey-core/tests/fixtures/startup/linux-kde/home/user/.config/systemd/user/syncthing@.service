@@ -1,0 +1,6 @@
+[Unit]
+Description=Syncthing for %i
+[Service]
+ExecStart=/usr/bin/syncthing serve --no-browser
+[Install]
+WantedBy=default.target
