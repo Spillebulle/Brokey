@@ -8,15 +8,17 @@ import * as api from "../api";
 import type { SelfUpdate, Settings, SourceStatus, SystemInfo } from "../types";
 
 /** "drivers" is Linux's machine page and "features" Windows's; the sidebar shows the one this machine has. */
-export type View = "search" | "app" | "installed" | "updates" | "drivers" | "features" | "settings";
+export type View = "search" | "app" | "installed" | "updates" | "startup" | "startupEntry" | "drivers" | "features" | "settings";
 
 export interface Location {
   view: View;
   /** The App key when `view` is "app". */
   appKey?: string;
+  /** The startup entry's id when `view` is "startupEntry". */
+  startupKey?: string;
 }
 
-const VIEWS: View[] = ["search", "app", "installed", "updates", "drivers", "features", "settings"];
+const VIEWS: View[] = ["search", "app", "installed", "updates", "startup", "startupEntry", "drivers", "features", "settings"];
 const HISTORY_LIMIT = 50;
 
 /** Only a browser has a query string; the window never does. Screenshots and the dev server use ?view=. */
@@ -25,14 +27,16 @@ function initialLocation(): Location {
   const params = new URLSearchParams(window.location.search);
   const view = params.get("view");
   const appKey = params.get("app") ?? undefined;
-  if (view && VIEWS.includes(view as View)) return { view: view as View, appKey };
+  const startupKey = params.get("entry") ?? undefined;
+  if (view && VIEWS.includes(view as View)) return { view: view as View, appKey, startupKey };
   return { view: "search" };
 }
 
 interface ShellState extends Location {
   history: Location[];
-  go: (view: View, appKey?: string) => void;
+  go: (view: View, appKey?: string, startupKey?: string) => void;
   openApp: (appKey: string) => void;
+  openStartupEntry: (id: string) => void;
   back: () => void;
 
   /** The top bar's global status: "Checking for updates…", or nothing. */
@@ -69,24 +73,26 @@ export const useShell = create<ShellState>((set, get) => ({
   ...initialLocation(),
   history: [],
 
-  go: (view, appKey) => {
-    const { view: here, appKey: hereKey, history } = get();
-    if (view === here && appKey === hereKey) return;
+  go: (view, appKey, startupKey) => {
+    const { view: here, appKey: hereKey, startupKey: hereEntry, history } = get();
+    if (view === here && appKey === hereKey && startupKey === hereEntry) return;
     set({
       view,
       appKey,
-      history: [...history.slice(-(HISTORY_LIMIT - 1)), { view: here, appKey: hereKey }],
+      startupKey,
+      history: [...history.slice(-(HISTORY_LIMIT - 1)), { view: here, appKey: hereKey, startupKey: hereEntry }],
     });
   },
   openApp: (appKey) => get().go("app", appKey),
+  openStartupEntry: (id) => get().go("startupEntry", undefined, id),
   back: () => {
     const { history } = get();
     const previous = history[history.length - 1];
     if (!previous) {
-      set({ view: "search", appKey: undefined });
+      set({ view: "search", appKey: undefined, startupKey: undefined });
       return;
     }
-    set({ view: previous.view, appKey: previous.appKey, history: history.slice(0, -1) });
+    set({ view: previous.view, appKey: previous.appKey, startupKey: previous.startupKey, history: history.slice(0, -1) });
   },
 
   status: null,
@@ -142,11 +148,14 @@ export const useShell = create<ShellState>((set, get) => ({
   },
 }));
 
-/** The nav row that owns the current view: an application page belongs to the page it was opened from. */
+/** The nav row that owns the current view: an application page belongs to the page it was opened from, and a startup entry to Startup. */
 export function selectNav(state: ShellState): View {
+  if (state.view === "startupEntry") return "startup";
   if (state.view !== "app") return state.view;
   for (let i = state.history.length - 1; i >= 0; i -= 1) {
-    if (state.history[i].view !== "app") return state.history[i].view;
+    const view = state.history[i].view;
+    if (view === "startupEntry") return "startup";
+    if (view !== "app") return view;
   }
   return "search";
 }

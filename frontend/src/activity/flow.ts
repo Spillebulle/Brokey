@@ -86,8 +86,23 @@ export const useFlow = create<FlowState>((set, get) => ({
   },
 }));
 
-/** Start a plan for these operations. Resolves with the plan's id, or null when it did not start. */
-export function startOps(ops: Op[], title: string, intro: string | null = null): Promise<string | null> {
+export interface StartOptions {
+  /**
+   * False starts the plan at once, with no confirm step: a startup switch,
+   * which is reversible and asks for nothing the system's own prompt does not
+   * ask for already. The rules for a dialog that is open still apply.
+   */
+  confirm?: boolean;
+}
+
+/** Plans started without a confirm step whose run_plan has not answered yet, so a second press cannot start a second plan. */
+let starting = false;
+
+/**
+ * Start a plan for these operations. Resolves with the plan's id, or null when it did not start.
+ * The title is the dialog's; with `confirm: false` there is no dialog and it names the plan in an error.
+ */
+export function startOps(ops: Op[], title: string, intro: string | null = null, options: StartOptions = {}): Promise<string | null> {
   if (useFlow.getState().open) {
     toast("Another transaction is waiting to be confirmed. Finish with that one first.", "caution");
     return Promise.resolve(null);
@@ -96,6 +111,11 @@ export function startOps(ops: Op[], title: string, intro: string | null = null):
     toast("Nothing to do. Everything asked for is already in place.");
     return Promise.resolve(null);
   }
+  if (starting) {
+    toast("Another change is starting. Wait for it to show in the activity panel, then try again.", "caution");
+    return Promise.resolve(null);
+  }
+  if (options.confirm === false) return startNow(ops, title);
   return new Promise((resolve) => {
     settle = resolve;
     const generation = useFlow.getState().generation + 1;
@@ -118,6 +138,19 @@ export function startOps(ops: Op[], title: string, intro: string | null = null):
         useFlow.setState({ error: message(e) });
       });
   });
+}
+
+/** The confirm step skipped: run_plan, and the activity panel tracks it as it would after a confirm. */
+async function startNow(ops: Op[], title: string): Promise<string | null> {
+  starting = true;
+  try {
+    return trackPlan(await api.run_plan(ops));
+  } catch (e) {
+    toast(`${title} could not start. ${message(e)}`, "error");
+    return null;
+  } finally {
+    starting = false;
+  }
 }
 
 // ── Words for the dialog ────────────────────────────────────────────────────

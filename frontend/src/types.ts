@@ -507,6 +507,8 @@ export interface Settings {
   update_check_minutes: number;
   /** App keys the user has split apart because the name match was wrong. */
   split: string[];
+  /** The Startup page lists Windows' own (the system's own on Linux) as well. Optional until the Rust side sends it. */
+  show_system_startup?: boolean;
 }
 
 export interface SelfUpdateRelease {

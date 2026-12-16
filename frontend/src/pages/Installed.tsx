@@ -7,14 +7,15 @@ import { ArrowUpDown, HardDrive, Layers, Play, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, type ReactNode } from "react";
 import { startOps } from "../activity/flow";
 import { launchKey, openPackage, useLaunchTargets } from "../activity/launch";
-import { AppRow, Button, Count, Dropdown, EmptyState, Figure, ICON, ICON_EMPTY, MultiSelect, Notice, SearchField, Segmented, Skeleton, SkeletonAppRows } from "../components";
+import { AppRow, Badge, Button, Count, Dropdown, EmptyState, Figure, ICON, ICON_EMPTY, MultiSelect, Notice, SearchField, Segmented, Skeleton, SkeletonAppRows } from "../components";
 import type { DropdownOption } from "../components";
 import { missingSentence, useShow } from "../shell/show";
-import { useShell } from "../shell/store";
+import { selectIsWindows, useShell } from "../shell/store";
 import { SOURCE_KINDS, sourceLabel, type App, type Edition, type SourceKind } from "../types";
 import { useInstalled, type InstalledSort, type Scope } from "./lists/installedStore";
 import { rememberApp } from "./lists/remember";
 import { availableKinds, failedSentence, joinNames, off, onPlanDone, refKey, sourceOptions } from "./lists/shared";
+import { entriesFor, startsLabel, useStartup } from "./startup/store";
 import "./lists/lists.css";
 
 const SORTS: DropdownOption<InstalledSort>[] = [
@@ -91,7 +92,16 @@ function HeadLine({ apps, loading }: { apps: App[] | null; loading: boolean }) {
   );
 }
 
-function InstalledRow({ app, onOpen, targets }: { app: App; onOpen: (app: App) => void; targets: Record<string, string | null> }) {
+/** The small neutral badge an application with startup entries carries, with what starts in its tooltip. */
+function StartsBadge({ app, windows }: { app: App; windows: boolean }) {
+  const report = useStartup((s) => s.report);
+  const entries = installedEditions(app).flatMap((e) => entriesFor(report, e.package));
+  const on = entries.filter((e) => e.on);
+  if (on.length === 0) return null;
+  return <Badge title={`${on.map((e) => e.name).join(", ")}. Its page has the switches.`}>{startsLabel(windows)}</Badge>;
+}
+
+function InstalledRow({ app, onOpen, targets, windows }: { app: App; onOpen: (app: App) => void; targets: Record<string, string | null>; windows: boolean }) {
   const installed = installedEditions(app);
   // The row's badges are the installed editions; the detail page gets the whole application.
   const view = installed.length === app.editions.length ? app : { ...app, editions: installed };
@@ -147,6 +157,7 @@ function InstalledRow({ app, onOpen, targets }: { app: App; onOpen: (app: App) =
     <AppRow
       app={view}
       onOpen={() => onOpen(app)}
+      badges={<StartsBadge app={app} windows={windows} />}
       figure={figure}
       action={
         open ? (
@@ -166,6 +177,7 @@ export function InstalledPage() {
   const shellSources = useShell((s) => s.sources);
   const settings = useShell((s) => s.settings);
   const openApp = useShell((s) => s.openApp);
+  const windows = useShell(selectIsWindows);
   const result = useInstalled((s) => s.result);
   const loading = useInstalled((s) => s.loading);
   const error = useInstalled((s) => s.error);
@@ -178,6 +190,12 @@ export function InstalledPage() {
   const missing = useShow((s) => s.missing);
   const clearMissing = useShow((s) => s.clearMissing);
   useEffect(() => clearMissing, [clearMissing]);
+
+  // What starts with each application, read once for the badges; the Startup page keeps it fresh.
+  const settingsLoaded = settings !== null;
+  useEffect(() => {
+    if (settingsLoaded) useStartup.getState().ensure();
+  }, [settingsLoaded]);
 
   useEffect(() => {
     void load();
@@ -247,7 +265,7 @@ export function InstalledPage() {
       <div className="bk-well">
         <div className="bk-list">
           {shown.map((app) => (
-            <InstalledRow key={app.key} app={app} onOpen={open} targets={targets} />
+            <InstalledRow key={app.key} app={app} onOpen={open} targets={targets} windows={windows} />
           ))}
         </div>
       </div>

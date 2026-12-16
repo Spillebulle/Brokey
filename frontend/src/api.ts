@@ -26,6 +26,8 @@ import type {
   Shown,
   SourceKind,
   SourceStatus,
+  StartupDetail,
+  StartupReport,
   SystemInfo,
   UpdateList,
 } from "./types";
@@ -142,6 +144,21 @@ export function drivers(): Promise<DriversReport> {
 
 export function features(): Promise<FeaturesReport> {
   return inTauri ? call("features") : mock().then((m) => m.features());
+}
+
+/** Everything that starts with the machine or the sign-in; the system's own only when asked for. */
+export function startup(showSystem: boolean): Promise<StartupReport> {
+  return inTauri ? call("startup", { showSystem }) : mock().then((m) => m.startup(showSystem));
+}
+
+/** One entry read again in full, by its id: facts, where it is registered, whether it runs now. */
+export function startup_detail(id: string): Promise<StartupDetail> {
+  return inTauri ? call("startup_detail", { id }) : mock().then((m) => m.startup_detail(id));
+}
+
+/** Open the folder that holds an entry's registration. The page names the entry, never the path. */
+export function startup_reveal(id: string): Promise<void> {
+  return inTauri ? call("startup_reveal", { id }) : mock().then((m) => m.startup_reveal(id));
 }
 
 export function settings_get(): Promise<Settings> {
