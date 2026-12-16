@@ -127,7 +127,7 @@ machine with no display.
 
 Desktop scale throughout. Shell per §6.1 of the style guide: menu bar 34 with
 the accent mark and the name, a 240 px `dock` sidebar with nav rows (Search,
-Installed, Updates, Drivers, Settings), a 26 px status bar naming the
+Installed, Updates, Startup, Drivers, Settings), a 26 px status bar naming the
 distribution and which sources are live. Content over `window`.
 
 Pages, and the modules each is made of (§10):
@@ -138,6 +138,7 @@ Pages, and the modules each is made of (§10):
 | App detail | Backdrop header (first screenshot, long ramp) + Detail hero (icon, name, developer, editions dropdown, one primary button), key/value facts, description, Media rail of screenshots, related packages |
 | Installed | Toolbar, List |
 | Updates | Toolbar, notice for a self-update, List with tick boxes, primary "Update all" |
+| Startup | Toolbar (search, Show Windows' own or the system's own), List of entries with a switch each, detail page with facts and the owner's link |
 | Drivers | Panel per device with its profiles; Panel for firmware (fwupd) |
 | Settings | §9 shape: theme cards, sources, update checks, danger zone |
 | Activity | A floating panel bottom-right while a transaction runs: step, progress rail, log toggle; Toast on completion |

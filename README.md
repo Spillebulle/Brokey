@@ -84,6 +84,16 @@ straight to one with `brokey --show <source>:<id>`, as described in [`docs/broke
 
 <br clear="right">
 
+## Startup
+
+Everything that starts by itself when the machine boots or you sign in, in one list: Run keys, Startup folders, Store
+startup tasks, scheduled tasks and services on Windows, and autostart entries, user and system services and timers on
+Linux. Each row says which installed application it belongs to, so a Steam entry links to Steam, and says whether it is
+running now. Every entry you are allowed to change has a switch. Switching off is always reversible and deletes nothing:
+Brokey writes the same value Task Manager does, sets a task's enabled bit, or moves a service from automatic to manual
+and remembers what it was. What Windows or the distribution starts is hidden behind Show Windows' own (Show the
+system's own on Linux), and stays locked when shown. `brokey startup` lists the same entries in a terminal.
+
 ## Drivers and firmware
 
 <img src="docs/images/drivers.png" alt="The Drivers and firmware page: each graphics device with the chwd profiles on offer, and a firmware table from fwupd" align="right" width="300">

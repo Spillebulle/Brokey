@@ -133,6 +133,25 @@ crates/brokey-core/src/
     elevate/        the one place that obtains privilege: unix.rs is pkexec with
                     piped stdio, windows.rs is ShellExecuteEx with runas and the
                     two named pipes the plan and the events travel on
+  startup/          what starts by itself, read on both platforms and judged by
+                    pure rules (readers take a root path or a `StartupView`,
+                    so every one runs against a fixture)
+    mod.rs          Raw, Location, `assemble`: ids, ownership, why locked
+    classify.rs     yours or the system's own, and whether an entry may be
+                    switched (`windows_own`, `linux_system_own`, `deny_listed`)
+    windows.rs      the Windows readers, from a `StartupView`
+    windows/        live.rs (the live view; Windows only) and tests.rs
+    view.rs         `StartupView`, the read-only view of the machine, and its
+                    JSON-snapshot fixture
+    linux.rs        Linux readers under a root path
+    desktop.rs      `.desktop` parsing, XDG autostart, the text written to
+                    switch a system entry off
+    units.rs        systemd units, links, presets and masks
+    scripts.rs      interpreters shown as their script
+    report.rs       the report the page draws: entries joined to owners
+    report/         tests.rs
+    switch.rs       Op::Startup planning, the brokey:startup step, its checks
+                    and writers
   updates.rs        merged update list
   selfupdate/       install detection (Muster's install.rs shape), release check, remedy
   system/           mod.rs, linux.rs, windows.rs: which OS this is, which tools exist, paths
@@ -163,8 +182,8 @@ frontend/src/
                     --accent-h, --accent-fixed and --accent-ink-fixed
   app.css           components, one block per §7 component, prefixed class names
   components/       Button, Dropdown, MultiSelect, Segmented, Toggle, Field, Badge, Row, Card, Panel, Dialog, Toast, Progress
-  pages/            Search, AppDetail, Installed, Updates, Drivers (Features on
-                    Windows), Settings
+  pages/            Search, AppDetail, Installed, Updates, Startup, Drivers
+                    (Features on Windows), Settings
   activity/         the transaction panel and its event store
 ```
 
@@ -278,6 +297,18 @@ These were decided before the first line and are not re-litigated in a fix:
   `--accent-ink-fixed` are set in this copy, under the style guide's 2.3
   exception for a brand colour that must match exactly. Every other change
   goes to Design-Principles first and is copied back.
+
+## Startup
+
+- **`BrokeyStartWas`** is a value on the service's own key. When Brokey
+  switches a service off it moves `Start` to manual and keeps the earlier
+  `Start` (and `DelayedAutostart`) there, so switching on restores exactly
+  what was. A service with it set is listed even though `Start` is no longer 2.
+- **"Windows' own" is decided in `startup/classify.rs` (`windows_own`).** The
+  trust rule is who can write the registration: only an entry whose
+  registration needs Administrator can be Windows' own, so anything a user can
+  register (`HKCU`, the user's folders, Store tasks, user tasks) is never
+  hidden or locked as Windows'. Spec: "Yours or the system's own".
 
 ## Things that look like shortcuts and are not
 

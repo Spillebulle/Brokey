@@ -99,7 +99,7 @@ difference is between desktops.
 | Kind | Where | On or off |
 |---|---|---|
 | Autostart entry | `~/.config/autostart/*.desktop`, then each `$XDG_CONFIG_DIRS/autostart` (`/etc/xdg/autostart`). A file in the user's folder overrides one of the same name in a system folder, as the XDG specification says. An entry whose `OnlyShowIn` or `NotShowIn` rules it out for `$XDG_CURRENT_DESKTOP` is not listed, because it does not start here | `Hidden=true` or `X-GNOME-Autostart-enabled=false` is off |
-| KDE autostart script | `~/.config/autostart-scripts`, and `~/.config/plasma-workspace/env` and `shutdown` | See "Scripts" below |
+| KDE autostart script | `~/.config/autostart-scripts`, and `~/.config/plasma-workspace/env` (`plasma-workspace/shutdown` is not read: it runs at logout, not at start) | See "Scripts" below |
 | User service | `default.target.wants` and `graphical-session.target.wants` under `~/.config/systemd/user` (the user's own) and `/etc/systemd/user` (enabled for every user) | A link in a `.wants` directory is on. A unit masked in `~/.config/systemd/user` is off |
 | System service | `multi-user.target.wants` and `graphical.target.wants` under `/etc/systemd/system` | A link is on |
 
@@ -109,6 +109,10 @@ Brokey's call, from the review:
     record says it switched that service off.
   - A unit is listed when its `[Install] WantedBy` names one of the targets
     above, whether or not the link exists, and "on" means the link exists.
+  - On Linux an off unit is listed only if it is masked or Brokey switched
+    it off, which Brokey records in `$XDG_STATE_HOME/brokey/startup-off`
+    (`~/.local/state/brokey/startup-off` when that is unset or relative).
+    Without that, every unit that is installed but not enabled would appear.
   - A masked unit is shown as off and locked, with the sentence
     "Something else masked this unit. Brokey does not unmask it."
   - Brokey's switch disables a unit. It never masks one.
@@ -328,7 +332,8 @@ the activity panel, and nothing elevates outside `transaction/elevate/`.
     - when it starts: sign-in or boot, the delay for a delayed service or a
       task's delay, and for a task its triggers in words
     - where it is registered: the key and value, the shortcut, the task
-      path or the unit file, with a button to open the folder or copy the
+      path or the unit file, with a button to open the folder (`startup_reveal`, by the entry's id,
+      the second process started outside the Runner; see CLAUDE.md) or copy the
       key
     - the program's full path and its arguments
     - the publisher and the signature: signed by whom, or "Not signed"
