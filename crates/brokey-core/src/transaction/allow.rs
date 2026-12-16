@@ -2238,7 +2238,9 @@ mod tests {
             vec!["enable", "--now", "sshd.socket"],
             vec!["enable", "--now", "snapd.socket", "sshd.service"],
             vec!["enable", "--now", "snapd.socket", "snapd.apparmor.service"],
-            vec!["enable", "snapd.apparmor.service"],
+            // A bare `enable <unit>` is the Startup page's switch, which
+            // asks this machine's package database; it is tested against a
+            // fixture in `systemctl_switches_only_a_unit_the_user_installed`.
             vec!["disable", "--now", "snapd.apparmor.service"],
             vec!["enable", "--now", "snapd.apparmor"],
             vec!["enable", "--now", "apparmor.service"],

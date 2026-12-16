@@ -270,6 +270,9 @@ fn store_tasks_take_their_state_and_policy_locks() {
     assert!(tray.policy_locked);
 }
 
+// Windows paths: `Path` splits on a backslash only on Windows, where these
+// readers and writers run; the Windows CI job runs this test.
+#[cfg(windows)]
 #[test]
 fn scripts_in_autorun_policy_winlogon_and_profiles_are_listed() {
     let (raws, _) = read();

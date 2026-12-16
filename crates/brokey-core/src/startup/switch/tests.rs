@@ -218,6 +218,9 @@ fn approved_values_are_the_twelve_bytes_task_manager_writes() {
     assert!(crate::startup::approved(Some(&approved_value(true, 7))));
 }
 
+// Windows paths: `Path` splits on a backslash only on Windows, where these
+// readers and writers run; the Windows CI job runs this test.
+#[cfg(windows)]
 #[test]
 fn apply_writes_the_exact_bytes_where_task_manager_keeps_them() {
     let view = fixture();
