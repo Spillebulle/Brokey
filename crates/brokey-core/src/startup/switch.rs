@@ -128,7 +128,7 @@ pub fn plan(id: &str, on: bool, fresh: Fresh) -> crate::Result<Vec<Step>> {
         (StartupKind::Autostart | StartupKind::KdeScript, Location::File(_)) => {
             internal_step(&raw, &entry, on, title, linux_source())
         }
-        (StartupKind::UserUnit, Location::Unit { name, user: true }) => {
+        (StartupKind::UserUnit, Location::Unit { name, user: true }) if is_unit_name(name) => {
             command_step(title, &["--user", verb, name], false)
         }
         (StartupKind::SystemUnit | StartupKind::Timer, Location::Unit { name, user: false }) => {
@@ -226,35 +226,38 @@ pub fn check(p: &SwitchPayload, view: &dyn StartupView, as_root: bool) -> Result
     verify(p, view, as_root).map(|_| ())
 }
 
-/// [`check`], answering the entry as it was read.
-fn verify(p: &SwitchPayload, view: &dyn StartupView, as_root: bool) -> Result<Raw, String> {
-    if entry_id(p.kind, &p.location) != p.id {
-        return Err(refuse("its id does not match where it says it is"));
-    }
-    // Which entries may be written at all, and as whom where the place says.
-    let mut root = match (p.kind, &p.location) {
+/// Which entries may be written at all, and whether the place itself says
+/// it needs Administrator (`None` for a task, which says by how it is
+/// registered). Asked of the payload, and again of the entry as it is read
+/// back, whose names are the ones written.
+fn shape(
+    kind: StartupKind,
+    location: &Location,
+    view: &dyn StartupView,
+) -> Result<Option<bool>, String> {
+    match (kind, location) {
         (StartupKind::RunKey, Location::Registry { hive, key, .. })
             if key.eq_ignore_ascii_case(RUN) =>
         {
-            Some(*hive != Hive::Hkcu)
+            Ok(Some(*hive != Hive::Hkcu))
         }
         (StartupKind::StartupFolder, Location::File(path)) => {
             let parent = path.parent().unwrap_or(Path::new(""));
             let is = |which| view.folder(which).is_some_and(|f| same_path(&f, parent));
             if is(StartupFolder::User) {
-                Some(false)
+                Ok(Some(false))
             } else if is(StartupFolder::Common) {
-                Some(true)
+                Ok(Some(true))
             } else {
-                return Err(refuse("the file is not in a Startup folder"));
+                Err(refuse("the file is not in a Startup folder"))
             }
         }
-        (StartupKind::StoreApp, Location::StoreTask { .. }) => Some(false),
+        (StartupKind::StoreApp, Location::StoreTask { .. }) => Ok(Some(false)),
         (StartupKind::Task, Location::Task(path)) => {
             if path.to_lowercase().starts_with("\\microsoft\\windows\\") {
                 return Err(refuse("Windows' own tasks are never switched"));
             }
-            None
+            Ok(None)
         }
         (StartupKind::Service, Location::Service(name)) => {
             if view
@@ -265,27 +268,36 @@ fn verify(p: &SwitchPayload, view: &dyn StartupView, as_root: bool) -> Result<Ra
             {
                 return Err(refuse("it is a driver, and drivers are never switched"));
             }
-            Some(true)
+            Ok(Some(true))
         }
-        _ => {
-            return Err(refuse(
-                "only Run entries, Startup folder items, Store apps, scheduled tasks and \
-                 services are switched on Windows",
-            ));
-        }
-    };
+        _ => Err(refuse(
+            "only Run entries, Startup folder items, Store apps, scheduled tasks and services \
+             are switched on Windows",
+        )),
+    }
+}
+
+/// [`check`], answering the entry as it was read back. Every name a write
+/// uses comes from that entry, never from the payload: an id folds case, so
+/// a payload spelt differently still names the same entry, and only the
+/// machine's own spelling is written.
+fn verify(p: &SwitchPayload, view: &dyn StartupView, as_root: bool) -> Result<Raw, String> {
+    if entry_id(p.kind, &p.location) != p.id {
+        return Err(refuse("its id does not match where it says it is"));
+    }
+    shape(p.kind, &p.location, view)?;
     let Some(system_root) = view.windows_folder() else {
         return Err(NO_WINDOWS_FOLDER.to_string());
     };
     let raws = read_windows(&Focused::new(view, Some(p.kind)), &mut Vec::new());
     let Some(raw) = raws
         .into_iter()
-        .find(|r| entry_id(r.kind, &r.location) == p.id)
+        .find(|r| r.kind == p.kind && entry_id(r.kind, &r.location) == p.id)
     else {
         return Err(refuse("it is not on this machine any more"));
     };
     // A task is the user's own or not by how it is registered.
-    let root = *root.get_or_insert(raw.scope == Scope::Machine);
+    let root = shape(raw.kind, &raw.location, view)?.unwrap_or(raw.scope == Scope::Machine);
     if root && !as_root {
         return Err(refuse("it belongs to the machine and needs Administrator"));
     }
@@ -356,10 +368,10 @@ pub struct ServiceChange {
 /// put back and the value deleted.
 pub fn service_change(info: &ServiceInfo, on: bool) -> Result<ServiceChange, String> {
     if on {
-        if info.start != 3 {
+        if info.start != 3 || info.was.is_none() {
             return Err(format!(
-                "{} is not set to start by hand, so there is nothing to switch on. Read the list \
-                 again.",
+                "{} was not switched off by Brokey, so there is nothing to switch on. Read the \
+                 list again.",
                 info.name
             ));
         }
@@ -406,7 +418,7 @@ pub fn apply_at(
 ) -> Result<Option<String>, String> {
     let raw = verify(p, view, as_root)?;
     let bytes = approved_value(p.on, now);
-    match &p.location {
+    match &raw.location {
         Location::Registry { hive, value, .. } => {
             let (hive, key) = match hive {
                 Hive::Hklm32 => (Hive::Hklm, "Run32"),

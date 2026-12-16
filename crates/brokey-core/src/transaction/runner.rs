@@ -436,13 +436,13 @@ impl Runner {
                 return fail(message);
             }
         }
-        #[allow(unused_mut)]
-        let mut message = crate::startup::switch::summary(plan)
+        let message = crate::startup::switch::summary(plan)
             .unwrap_or_else(|| summary_with(&plan.ops, &self.scans));
         #[cfg(unix)]
-        if let Some(note) = record_switches(&plan.ops) {
-            message = format!("{message} {note}");
-        }
+        let message = match record_switches(&plan.ops) {
+            Some(note) => format!("{message} {note}"),
+            None => message,
+        };
         Outcome { ok: true, message }
     }
 

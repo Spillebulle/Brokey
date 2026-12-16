@@ -1,7 +1,16 @@
 use super::*;
 use crate::Platform;
 use crate::startup::view::FixtureStartupView;
-use crate::startup::{LinuxRoots, pick, read_linux};
+use crate::startup::{LinuxRoots, assemble, read_linux};
+
+/// The one entry with this id, judged as the page judges it, with no owner.
+fn pick(raws: Vec<Raw>, id: &str, platform: Platform, root: &Path) -> Option<(Raw, StartupEntry)> {
+    let raw = raws
+        .into_iter()
+        .find(|r| entry_id(r.kind, &r.location) == id)?;
+    let entry = assemble(vec![raw.clone()], &|_| None, platform, root).pop()?;
+    Some((raw, entry))
+}
 
 fn fixture() -> FixtureStartupView {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/startup/windows.json");
@@ -244,6 +253,49 @@ fn apply_writes_the_exact_bytes_where_task_manager_keeps_them() {
     );
 }
 
+/// An id folds case, so a payload spelt differently names the same entry;
+/// what is written is always the machine's own spelling.
+#[test]
+fn the_write_uses_the_machines_spelling_not_the_payloads() {
+    let view = fixture();
+    let mut w = Recorder::default();
+    let shouted = payload(StartupKind::RunKey, run_at(Hive::Hkcu, "STEAM"), false);
+    assert_eq!(
+        shouted.id,
+        entry_id(StartupKind::RunKey, &run_at(Hive::Hkcu, "Steam"))
+    );
+    apply_at(&shouted, &view, false, &mut w, 1).unwrap();
+    let folder = payload(
+        StartupKind::StartupFolder,
+        Location::File(PathBuf::from(
+            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\MOUNT.PS1",
+        )),
+        true,
+    );
+    // A path keeps its case in an id, so this one names nothing.
+    assert!(apply_at(&folder, &view, false, &mut w, 1).is_err());
+    apply_at(
+        &service("nvdisplay.containerlocalsystem"),
+        &view,
+        true,
+        &mut w,
+        1,
+    )
+    .unwrap();
+    let task = payload(
+        StartupKind::Task,
+        Location::Task(r"\VENDOR\UPDATER".into()),
+        false,
+    );
+    apply_at(&task, &view, false, &mut w, 1).unwrap();
+    assert_eq!(w.approved[0].2, "Steam");
+    assert_eq!(
+        w.services,
+        vec![("NVDisplay.ContainerLocalSystem".to_string(), false)]
+    );
+    assert_eq!(w.tasks, vec![(r"\Vendor\Updater".to_string(), false)]);
+}
+
 #[test]
 fn apply_checks_again_and_writes_nothing_when_refused() {
     let view = fixture();
@@ -289,6 +341,13 @@ fn a_service_goes_to_manual_and_back_to_what_it_was() {
             was: None
         }
     );
+    // Manual without Brokey's note was not switched off by Brokey.
+    let manual = ServiceInfo {
+        name: "M".into(),
+        start: 3,
+        ..Default::default()
+    };
+    assert!(service_change(&manual, true).is_err());
     // Plain automatic comes back as plain automatic, and never Disabled.
     let plain = ServiceInfo {
         name: "P".into(),
@@ -462,7 +521,7 @@ fn the_override_round_trip_leaves_the_users_folder_as_it_was() {
 }
 
 #[test]
-fn an_override_the_user_changed_is_kept_and_only_unhidden() {
+fn a_stale_override_is_deleted_when_the_system_file_has_changed() {
     let dir = tempfile::tempdir().unwrap();
     write(
         &dir,
@@ -475,13 +534,21 @@ fn an_override_the_user_changed_is_kept_and_only_unhidden() {
         &Location::File(PathBuf::from("/etc/xdg/autostart/a.desktop")),
     );
     switch_file(&roots, &id, false);
-    let copy = dir.path().join("home/user/.config/autostart/a.desktop");
-    let changed = std::fs::read_to_string(&copy).unwrap() + "Comment=Mine now\n";
-    std::fs::write(&copy, &changed).unwrap();
+    // The package updates its file while the copy is in place.
+    write(
+        &dir,
+        "/etc/xdg/autostart/a.desktop",
+        "[Desktop Entry]\nName=A\nExec=a --new-flag\n",
+    );
     switch_file(&roots, &id, true);
-    let text = std::fs::read_to_string(&copy).expect("the changed copy stays");
-    assert!(text.contains("Comment=Mine now"));
-    assert!(!text.contains("Hidden="));
+    let copy = dir.path().join("home/user/.config/autostart/a.desktop");
+    assert!(
+        !copy.exists(),
+        "the stale copy no longer hides the new file"
+    );
+    let (raw, entry) = linux_fresh(&roots)(&id).unwrap().unwrap();
+    assert!(entry.on);
+    assert_eq!(raw.command, "a --new-flag");
 }
 
 #[test]
@@ -655,6 +722,33 @@ fn a_user_unit_is_a_session_step() {
         ["--user", "disable", "syncthing.service"]
     );
     assert!(!steps[0].needs_root);
+}
+
+#[test]
+fn a_user_unit_with_a_name_that_is_not_a_unit_is_not_planned() {
+    let raw = Raw::new(
+        StartupKind::UserUnit,
+        crate::StartupWhen::SignIn,
+        Scope::User,
+        "x",
+        "x",
+        Location::Unit {
+            name: "--global".into(),
+            user: true,
+        },
+    );
+    let entry = assemble(
+        vec![raw.clone()],
+        &|_| None,
+        Platform::Linux,
+        Path::new("/"),
+    )
+    .pop()
+    .unwrap();
+    let id = entry.id.clone();
+    let fresh = move |_: &str| Ok(Some((raw.clone(), entry.clone())));
+    let err = plan(&id, false, &fresh).unwrap_err();
+    assert_eq!(err.to_string(), NOT_SWITCHABLE);
 }
 
 /// Through the pacman and apt sources' own parsers, so it runs where they

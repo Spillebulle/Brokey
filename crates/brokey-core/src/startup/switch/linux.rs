@@ -76,9 +76,8 @@ pub fn check_linux(p: &SwitchPayload, roots: &LinuxRoots, as_root: bool) -> Resu
 /// Check again, then write the user's autostart folder:
 /// - the user's own file has `Hidden=true` set, or removed, in place;
 /// - a system file is switched off by a copy in the user's folder made with
-///   [`hidden_override`], and on again by deleting that copy when it is
-///   still exactly what Brokey wrote, or by removing `Hidden` from it when
-///   something else in it has changed since.
+///   [`hidden_override`], and on again by deleting any copy that still
+///   carries Brokey's marker, or by removing `Hidden` from a copy without it.
 pub fn apply_linux(
     p: &SwitchPayload,
     roots: &LinuxRoots,
@@ -107,9 +106,10 @@ pub fn apply_linux(
     match (p.on, existing) {
         (false, None) => w.write_file(&target, Some(&hidden_override(&system)))?,
         (false, Some(text)) => w.write_file(&target, Some(&set_hidden(&text, true)))?,
-        (true, Some(text)) if is_brokey_override(&text) && text == hidden_override(&system) => {
-            w.write_file(&target, None)?
-        }
+        // A copy that still carries Brokey's marker is deleted even when the
+        // system file has changed since it was made, so a stale copy never
+        // hides the system's newer file.
+        (true, Some(text)) if is_brokey_override(&text) => w.write_file(&target, None)?,
         (true, Some(text)) => w.write_file(&target, Some(&set_hidden(&text, false)))?,
         (true, None) => {
             return Err(

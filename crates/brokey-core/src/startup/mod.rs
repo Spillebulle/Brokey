@@ -301,22 +301,6 @@ pub fn assemble(
     entries
 }
 
-/// The one entry with this id among `raws`, judged as [`assemble`] judges
-/// it, with no owner: the planner and the closed list need its state and
-/// whether it may be switched, not who installed it.
-pub fn pick(
-    raws: Vec<Raw>,
-    id: &str,
-    platform: Platform,
-    system_root: &Path,
-) -> Option<(Raw, StartupEntry)> {
-    let raw = raws
-        .into_iter()
-        .find(|r| entry_id(r.kind, &r.location) == id)?;
-    let entry = assemble(vec![raw.clone()], &|_| None, platform, system_root).pop()?;
-    Some((raw, entry))
-}
-
 /// The kind an id names, from the word before its first colon.
 pub fn kind_of(id: &str) -> Option<StartupKind> {
     let word = id.split_once(':')?.0;
