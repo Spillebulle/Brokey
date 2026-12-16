@@ -68,7 +68,7 @@ pub(crate) fn is_interpreter(program: &str) -> bool {
     INTERPRETERS.contains(&file_stem(program).as_str())
 }
 
-fn has_script_extension(word: &str) -> bool {
+pub(crate) fn has_script_extension(word: &str) -> bool {
     word.rsplit_once('.')
         .is_some_and(|(_, ext)| SCRIPT_EXTENSIONS.contains(&ext.to_lowercase().as_str()))
 }

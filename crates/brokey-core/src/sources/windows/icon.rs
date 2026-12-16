@@ -178,17 +178,50 @@ fn cache_name(reference: &Reference) -> String {
 /// `cached` test that extracts once and reads the cache the second time
 /// relies on exactly this.
 pub fn cached(cache: &Path, reference: &Reference) -> Option<PathBuf> {
+    cached_as(cache, reference, &cache_name(reference), false)
+}
+
+/// [`cached`] for a program that may change in place, such as one a startup
+/// entry runs: the cache entry is named from the path, the index and
+/// `stamp` (the file's size and modification time together), so a program
+/// that was updated is read again. A file that carries no icon leaves an
+/// empty marker beside the entries, so it is not read again until it
+/// changes either.
+pub fn cached_stamped(cache: &Path, reference: &Reference, stamp: u64) -> Option<PathBuf> {
+    let name = cache_name(reference);
+    let stem = name.trim_end_matches(".ico");
+    cached_as(cache, reference, &format!("{stem}-{stamp:016x}.ico"), true)
+}
+
+fn cached_as(
+    cache: &Path,
+    reference: &Reference,
+    name: &str,
+    remember_none: bool,
+) -> Option<PathBuf> {
     let dir = cache.join("icons");
-    let dest = dir.join(cache_name(reference));
+    let dest = dir.join(name);
     if dest.is_file() {
         return Some(dest);
+    }
+    let none = dir.join(format!("{name}.none"));
+    if remember_none && none.is_file() {
+        return None;
     }
 
     let bytes = read_within(&reference.path, MAX_SOURCE_BYTES)?;
     let ico = if bytes.get(0..4) == Some(&ICO_MAGIC[..]) {
         bytes
     } else {
-        pe::icon(&bytes, reference.wanted)?
+        match pe::icon(&bytes, reference.wanted) {
+            Some(ico) => ico,
+            None => {
+                if remember_none && std::fs::create_dir_all(&dir).is_ok() {
+                    let _ = std::fs::write(&none, b"");
+                }
+                return None;
+            }
+        }
     };
 
     std::fs::create_dir_all(&dir).ok()?;
@@ -197,8 +230,7 @@ pub fn cached(cache: &Path, reference: &Reference) -> Option<PathBuf> {
     // truncate the other's before either renames. The process id alone is
     // not enough, because two threads of the same process share it.
     let tmp = dir.join(format!(
-        "{}.{}.{}.tmp",
-        cache_name(reference),
+        "{name}.{}.{}.tmp",
         std::process::id(),
         unique_counter()
     ));
@@ -648,6 +680,26 @@ mod tests {
             wanted: Wanted::Nth(0),
         };
         assert_eq!(cached(&cache, &r), None);
+    }
+
+    #[test]
+    fn a_stamped_entry_is_read_again_when_the_file_changes() {
+        let dir = tempdir();
+        let source = dir.path().join("app.exe");
+        std::fs::write(&source, pe_with_one_icon()).unwrap();
+        let cache = dir.path().join("cache");
+        let r = Reference {
+            path: source.clone(),
+            wanted: Wanted::Nth(0),
+        };
+        let first = cached_stamped(&cache, &r, 1).expect("the pe carries an icon");
+        assert_eq!(cached_stamped(&cache, &r, 1), Some(first.clone()));
+        std::fs::write(&source, [0u8; 8]).unwrap();
+        assert_eq!(cached_stamped(&cache, &r, 2), None, "no icon any more");
+        // The marker answers without reading the file again.
+        std::fs::write(&source, pe_with_one_icon()).unwrap();
+        assert_eq!(cached_stamped(&cache, &r, 2), None);
+        assert!(cached_stamped(&cache, &r, 3).is_some());
     }
 
     #[test]

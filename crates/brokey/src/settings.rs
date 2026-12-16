@@ -113,6 +113,9 @@ pub struct Settings {
     /// Whether search shows plain packages beside applications. The page
     /// applies it; this only stores it.
     pub show_packages: bool,
+    /// Whether the Startup page lists the system's own entries too. The
+    /// page applies it; this only stores it.
+    pub show_system_startup: bool,
     pub flatpak_scope: FlatpakScope,
     pub check_updates_on_start: bool,
     /// Whether Brokey may ask GitHub about its own new versions without
@@ -136,6 +139,7 @@ impl Default for Settings {
             theme: Theme::System,
             enabled_sources: SourceKind::ALL.to_vec(),
             show_packages: false,
+            show_system_startup: false,
             flatpak_scope: FlatpakScope::System,
             check_updates_on_start: true,
             self_update_check: true,
@@ -221,6 +225,9 @@ pub fn parse(text: &str) -> Settings {
                 }
             }
             "show_packages" => settings.show_packages = flag(value, settings.show_packages),
+            "show_system_startup" => {
+                settings.show_system_startup = flag(value, settings.show_system_startup)
+            }
             // Retired in 0.1.6: Brokey builds AUR packages itself, so a
             // choice of paru or yay no longer means anything. Read and
             // dropped, rather than kept as an unknown line for ever.
@@ -313,6 +320,10 @@ pub fn render(settings: &Settings) -> String {
     out.push_str(&format!("enabled_sources = {}\n", sources.join(",")));
     out.push_str(&format!("show_packages = {}\n", settings.show_packages));
     out.push_str(&format!(
+        "show_system_startup = {}\n",
+        settings.show_system_startup
+    ));
+    out.push_str(&format!(
         "flatpak_scope = {}\n",
         settings.flatpak_scope.id()
     ));
@@ -353,6 +364,7 @@ mod tests {
         assert_eq!(s.theme, Theme::System);
         assert_eq!(s.enabled_sources, SourceKind::ALL.to_vec());
         assert!(!s.show_packages);
+        assert!(!s.show_system_startup);
         assert_eq!(s.flatpak_scope, FlatpakScope::System);
         assert!(s.check_updates_on_start);
         assert!(s.self_update_check);
@@ -366,6 +378,7 @@ mod tests {
             theme: Theme::Light,
             enabled_sources: vec![SourceKind::Pacman, SourceKind::Aur, SourceKind::Github],
             show_packages: true,
+            show_system_startup: true,
             flatpak_scope: FlatpakScope::User,
             check_updates_on_start: false,
             self_update_check: false,
@@ -469,6 +482,7 @@ mod tests {
             "theme",
             "enabled_sources",
             "show_packages",
+            "show_system_startup",
             "flatpak_scope",
             "check_updates_on_start",
             "self_update_check",

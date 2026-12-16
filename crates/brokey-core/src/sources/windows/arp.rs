@@ -733,6 +733,14 @@ impl Source for Arp {
         self.find(package_id).cloned()
     }
 
+    /// A path inside an application's install folder is that
+    /// application's; see [`crate::startup::report::owned_by_folders`].
+    fn owners_of(&self, paths: &[PathBuf]) -> Vec<crate::Claim> {
+        use crate::startup::report::{arp_folders, owned_by_folders};
+        let folders = arp_folders(self.applications().map(|e| (e, package_id(e))));
+        owned_by_folders(paths, &folders)
+    }
+
     /// Removal is the only operation this source has. Any other kind is
     /// nothing for it to do, which is an empty list. An id it does not hold
     /// is a different thing and is an error: an empty list would be carried

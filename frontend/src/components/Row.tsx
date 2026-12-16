@@ -73,6 +73,8 @@ interface AppRowProps {
   sub?: ReactNode;
   /** A sentence for a source badge's tooltip instead of its own (the tool is missing and an install sets it up); null keeps the badge's. */
   sourceHint?: (source: SourceKind) => string | null;
+  /** More neutral badges after the sources' ("Starts with Windows"). */
+  badges?: ReactNode;
 }
 
 /** One badge per source; the installed edition's badge carries the check. */
@@ -91,7 +93,7 @@ function editionBadges(editions: Edition[], sourceHint?: (source: SourceKind) =>
  * The application row: 44 px, sized by --app-icon-row plus 12. Two text
  * lines, a badge per source, a trailing figure and one action.
  */
-export function AppRow({ app, onOpen, selected, check, figure, action, sub, sourceHint }: AppRowProps) {
+export function AppRow({ app, onOpen, selected, check, figure, action, sub, sourceHint, badges }: AppRowProps) {
   const open = onOpen ? () => onOpen(app) : undefined;
   const stop = (e: MouseEvent) => e.stopPropagation();
   const classes = ["bk-row", "bk-row--app", open ? "clickable" : "", selected ? "sel" : ""].filter(Boolean).join(" ");
@@ -112,7 +114,10 @@ export function AppRow({ app, onOpen, selected, check, figure, action, sub, sour
       <div className="bk-row-text">
         <div className="bk-row-name">
           <span className="bk-row-label">{app.name}</span>
-          <span className="bk-row-badges">{editionBadges(app.editions, sourceHint)}</span>
+          <span className="bk-row-badges">
+            {editionBadges(app.editions, sourceHint)}
+            {badges}
+          </span>
         </div>
         <div className="bk-row-sub">{sub ?? app.summary ?? app.developer ?? ""}</div>
       </div>

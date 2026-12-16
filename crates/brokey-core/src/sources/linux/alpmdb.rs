@@ -121,6 +121,75 @@ pub fn local_files(local_dir: &Path, name: &str) -> Option<Vec<String>> {
     None
 }
 
+/// The `desc` of one installed package, found as [`local_files`] finds it.
+pub fn local_desc(local_dir: &Path, name: &str) -> Option<Desc> {
+    let prefix = format!("{name}-");
+    std::fs::read_dir(local_dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .find_map(|e| {
+            let desc = Desc::parse(&std::fs::read_to_string(e.path().join("desc")).ok()?);
+            (desc.name() == name).then_some(desc)
+        })
+}
+
+/// Whether pacman records the installed package `name` as installed
+/// explicitly: its `desc` has no `%REASON%`, or a reason of 0. A reason of 1
+/// is a dependency. `None` when the package is not installed.
+pub fn installed_explicitly(local_dir: &Path, name: &str) -> Option<bool> {
+    let desc = local_desc(local_dir, name)?;
+    Some(desc.first("REASON").is_none_or(|r| r.trim() == "0"))
+}
+
+/// Which installed package lists each of `paths` (logical, `/usr/bin/x`) in
+/// its `files`, read in one pass over the local database that stops once
+/// every path is found.
+pub fn owners(local_dir: &Path, paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    let mut wanted: HashMap<String, &PathBuf> = paths
+        .iter()
+        .filter_map(|p| {
+            let text = p.to_string_lossy().replace('\\', "/");
+            let relative = text.strip_prefix('/')?.to_string();
+            (!relative.is_empty()).then_some((relative, p))
+        })
+        .collect();
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(local_dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        if wanted.is_empty() {
+            break;
+        }
+        let Ok(files) = std::fs::read_to_string(entry.path().join("files")) else {
+            continue;
+        };
+        let found: Vec<String> = Desc::parse(&files)
+            .all("FILES")
+            .iter()
+            .filter(|f| wanted.contains_key(f.as_str()))
+            .cloned()
+            .collect();
+        if found.is_empty() {
+            continue;
+        }
+        let Ok(desc) = std::fs::read_to_string(entry.path().join("desc")) else {
+            continue;
+        };
+        let name = Desc::parse(&desc).name().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        for file in found {
+            if let Some(path) = wanted.remove(&file) {
+                out.push((path.clone(), name.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// One repository's sync database.
 #[derive(Clone, Debug, Default)]
 pub struct SyncDb {
@@ -449,6 +518,57 @@ pub fn is_package_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn owners_and_reasons_come_from_the_local_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path();
+        let package = |dir: &str, desc: &str, files: &str| {
+            std::fs::create_dir_all(local.join(dir)).unwrap();
+            std::fs::write(local.join(dir).join("desc"), desc).unwrap();
+            std::fs::write(local.join(dir).join("files"), files).unwrap();
+        };
+        package(
+            "docker-1:27.0-1",
+            "%NAME%\ndocker\n\n%VERSION%\n1:27.0-1\n",
+            "%FILES%\nusr/\nusr/lib/systemd/system/docker.service\nusr/bin/docker\n",
+        );
+        package(
+            "containerd-2.0-1",
+            "%NAME%\ncontainerd\n\n%VERSION%\n2.0-1\n\n%REASON%\n1\n",
+            "%FILES%\nusr/lib/systemd/system/containerd.service\n\n%BACKUP%\netc/x\tabc\n",
+        );
+        let p = |s: &str| std::path::PathBuf::from(s);
+        let mut owned = super::owners(
+            local,
+            &[
+                p("/usr/lib/systemd/system/docker.service"),
+                p("/usr/lib/systemd/system/containerd.service"),
+                p("/etc/x"),
+                p("/usr/bin/nothing"),
+            ],
+        );
+        owned.sort();
+        assert_eq!(
+            owned,
+            [
+                (
+                    p("/usr/lib/systemd/system/containerd.service"),
+                    "containerd".to_string()
+                ),
+                (
+                    p("/usr/lib/systemd/system/docker.service"),
+                    "docker".to_string()
+                ),
+            ]
+        );
+        assert_eq!(super::installed_explicitly(local, "docker"), Some(true));
+        assert_eq!(
+            super::installed_explicitly(local, "containerd"),
+            Some(false)
+        );
+        assert_eq!(super::installed_explicitly(local, "docker-compose"), None);
+    }
+
     use super::*;
 
     const STEAM: &str = "%FILENAME%\nsteam-1.0.0.87-3-x86_64.pkg.tar.zst\n\n%NAME%\nsteam\n\n%BASE%\nsteam\n\n%VERSION%\n1.0.0.87-3\n\n%DESC%\nValve's digital software delivery system\n\n%CSIZE%\n20371240\n\n%ISIZE%\n20475439\n\n%URL%\nhttps://steampowered.com/\n\n%LICENSE%\nLicenseRef-steam-subscriber-agreement\n\n%ARCH%\nx86_64\n\n%BUILDDATE%\n1785004799\n\n%DEPENDS%\nbash\ncoreutils\n";

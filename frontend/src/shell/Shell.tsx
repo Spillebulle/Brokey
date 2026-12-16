@@ -1,4 +1,4 @@
-import { Blocks, Cpu, HardDrive, Package, RefreshCw, Search, Settings } from "lucide-react";
+import { Blocks, Cpu, HardDrive, Package, Power, RefreshCw, Search, Settings } from "lucide-react";
 import type { ReactNode } from "react";
 import pkg from "../../../package.json";
 import { isLive, selectActivePlan, useActivity } from "../activity/store";
@@ -22,9 +22,12 @@ const SOFTWARE: NavItem[] = [
 
 const SETTINGS: NavItem = { view: "settings", label: "Settings", icon: <Settings {...ICON} aria-hidden="true" /> };
 
+/** What starts with the machine: first in the machine group on both platforms. */
+const STARTUP: NavItem = { view: "startup", label: "Startup", icon: <Power {...ICON} aria-hidden="true" /> };
+
 /** Linux has drivers and firmware; on Windows, Windows Update keeps those and the slot is Windows's optional features. */
-const MACHINE: NavItem[] = [{ view: "drivers", label: "Drivers", icon: <Cpu {...ICON} aria-hidden="true" /> }, SETTINGS];
-const MACHINE_WINDOWS: NavItem[] = [{ view: "features", label: "Features", icon: <Blocks {...ICON} aria-hidden="true" /> }, SETTINGS];
+const MACHINE: NavItem[] = [STARTUP, { view: "drivers", label: "Drivers", icon: <Cpu {...ICON} aria-hidden="true" /> }, SETTINGS];
+const MACHINE_WINDOWS: NavItem[] = [STARTUP, { view: "features", label: "Features", icon: <Blocks {...ICON} aria-hidden="true" /> }, SETTINGS];
 
 /** Desktop shell (§6.1): 34 px menu bar, 240 px dock sidebar, content over window, 26 px status bar. */
 export function Shell({ children }: { children: ReactNode }) {

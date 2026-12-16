@@ -1,0 +1,197 @@
+/*
+ * The Startup page and an entry's detail: what the components do not already
+ * draw. Tokens only, sizes on the grid. Class names are prefixed su- so they
+ * cannot be confused with the component sheet's bk- names.
+ */
+
+/* ═══ the toolbar's switch, with its label to the left (§7.8) ════════════ */
+
+.su-toolbar-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--text-muted);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+
+/* ═══ a row: the application row's geometry, two lines and a switch ══════ */
+
+.su-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.su-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: calc(var(--app-icon-row) + var(--s3));
+  padding: var(--s1) var(--s2);
+  border-radius: var(--r-tool);
+  transition: background var(--t-hover) var(--ease);
+}
+
+.su-row + .su-row {
+  border-top: var(--hairline) solid var(--line-soft);
+}
+
+.su-row.clickable {
+  cursor: pointer;
+}
+
+.su-row.clickable:hover {
+  background: color-mix(in oklab, var(--control-hover) 50%, transparent);
+}
+
+.su-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+
+.su-row-name {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+  color: var(--text-strong);
+  font-size: var(--text-control);
+}
+
+/* An entry that is off reads quieter; its switch says the rest. */
+.su-row.off .su-row-name {
+  color: var(--text);
+}
+
+.su-row-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.su-row-command {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+  font-family: var(--font-figure);
+  font-size: var(--text-tiny);
+}
+
+.su-row-action {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.su-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+/* A locked switch's cue: it cannot be switched, and the reason is its tooltip. */
+.su-lock {
+  flex: none;
+  color: var(--text-dim);
+}
+
+/* ═══ the owner: a link and its source badge, or the program's file name ═ */
+
+.su-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  flex: none;
+  min-width: 0;
+}
+
+/* A link in the row's quiet voice, as a button: the accent is this application's red, which would read as a warning here. */
+.su-link {
+  color: var(--text-muted);
+  font-size: var(--text-small);
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 2px;
+  transition: color var(--t-hover) var(--ease);
+}
+
+.su-link:hover {
+  color: var(--text-strong);
+  text-decoration-color: currentColor;
+}
+
+.su-program {
+  flex: none;
+  color: var(--text-dim);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+
+/* ═══ the foot: what could not be read, one sentence each ════════════════ */
+
+.su-unreadable {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-dim);
+  font-size: var(--text-small);
+}
+
+/* ═══ the detail ═════════════════════════════════════════════════════════ */
+
+.su-hero-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--text-muted);
+}
+
+/* The detail's facts: every row as tall as a copy button, key and value centred on one line. */
+.su-facts > dt,
+.su-facts > dd {
+  display: flex;
+  align-items: center;
+  min-height: var(--icon-lg);
+}
+
+.su-fact-value {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.su-fact-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.su-fact-text.mono {
+  font-family: var(--font-figure);
+  font-size: var(--text-tiny);
+}
+
+/* An application page's "Starts with Windows" fact: one entry a line, its switch first. */
+.su-app-entries {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s1);
+}
+
+.su-app-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}

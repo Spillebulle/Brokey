@@ -25,6 +25,7 @@ const DEFAULTS: Settings = {
   theme: "system",
   enabled_sources: [...SOURCE_KINDS],
   show_packages: false,
+  show_system_startup: false,
   flatpak_scope: "system",
   check_updates_on_start: true,
   self_update_check: true,

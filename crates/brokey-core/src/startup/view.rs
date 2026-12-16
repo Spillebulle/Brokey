@@ -51,6 +51,55 @@ pub struct VersionInfo {
     pub version: Option<String>,
 }
 
+/// A file's size and when it last changed.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct FileInfo {
+    pub size: u64,
+    /// Unix seconds, UTC.
+    pub modified: Option<i64>,
+}
+
+/// The folders too broad to be any one package's install folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Broad {
+    /// The Windows folder as the system reports it. Nothing inside it is an
+    /// install folder: an uninstaller that is `rundll32` names `SysWOW64`.
+    pub windows: Option<PathBuf>,
+    /// Folders that hold many packages' folders and are never one
+    /// themselves: Program Files and its Common Files, ProgramData, the
+    /// user's profile, `AppData\Local`, `AppData\Roaming` and
+    /// `AppData\Local\Programs`.
+    pub exact: Vec<PathBuf>,
+}
+
+/// The processes running now, as far as this user may read them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Processes {
+    /// The full image path of each process that said, compared as [`norm`].
+    pub paths: HashSet<String>,
+    /// The file name alone (`msmpeng.exe`, lower case) of each process
+    /// that would not say where it runs from.
+    pub opaque: HashSet<String>,
+}
+
+impl Processes {
+    /// `Some(true)` when a process runs this program; `None` when one that
+    /// would not say its path has the same file name, so it may; otherwise
+    /// `Some(false)`.
+    pub fn running(&self, program: &Path) -> Option<bool> {
+        let key = norm_path(program);
+        if self.paths.contains(&key) {
+            return Some(true);
+        }
+        let name = key.rsplit('\\').next().unwrap_or(&key);
+        if self.opaque.contains(name) {
+            return None;
+        }
+        Some(false)
+    }
+}
+
 /// One key under `HKLM\SYSTEM\CurrentControlSet\Services`.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default)]
@@ -169,6 +218,16 @@ pub trait StartupView {
     /// (`GetSystemWindowsDirectoryW`), never from the environment, which the
     /// user can change. Used for every judgement about Windows' own files.
     fn windows_folder(&self) -> Option<PathBuf>;
+    /// A file's size and date, for a file that is there.
+    fn file_info(&self, path: &Path) -> Option<FileInfo>;
+    /// At most the first `max_bytes` of a file, as text, for a preview.
+    fn read_head(&self, path: &Path, max_bytes: usize) -> Option<String>;
+    /// Whether a process is running this program now; see
+    /// [`Processes::running`]. `None` when that cannot be told.
+    fn running(&self, program: &Path) -> Option<bool>;
+    /// The folders never taken for one package's install folder, from the
+    /// system, never the environment.
+    fn broad_folders(&self) -> Broad;
 }
 
 /// A value in a snapshot. Binary is written as hex, so a `StartupApproved`
@@ -236,6 +295,13 @@ struct Snapshot {
     utc_offset_minutes: i64,
     /// The Windows folder the system reports.
     windows: Option<String>,
+    file_info: HashMap<String, FileInfo>,
+    /// The programs running now.
+    running: Vec<String>,
+    /// File names of running processes whose path could not be read.
+    opaque_processes: Vec<String>,
+    /// [`Broad::exact`].
+    broad: Vec<String>,
 }
 
 /// A Windows machine described in JSON, for tests.
@@ -255,6 +321,9 @@ pub struct FixtureStartupView {
     store_tasks: Listed<StoreTask>,
     utc_offset_minutes: i64,
     windows: Option<String>,
+    file_info: HashMap<String, FileInfo>,
+    processes: Processes,
+    broad: Vec<String>,
 }
 
 /// Windows paths and keys compare without regard to case or to which slash.
@@ -318,6 +387,16 @@ impl FixtureStartupView {
             },
             utc_offset_minutes: snap.utc_offset_minutes,
             windows: snap.windows,
+            file_info: keyed(snap.file_info),
+            processes: Processes {
+                paths: snap.running.iter().map(|p| norm(p)).collect(),
+                opaque: snap
+                    .opaque_processes
+                    .iter()
+                    .map(|n| n.to_lowercase())
+                    .collect(),
+            },
+            broad: snap.broad,
         }
     }
 
@@ -413,6 +492,30 @@ impl StartupView for FixtureStartupView {
         self.windows.as_ref().map(PathBuf::from)
     }
 
+    fn file_info(&self, path: &Path) -> Option<FileInfo> {
+        self.file_info.get(&norm_path(path)).copied()
+    }
+
+    fn read_head(&self, path: &Path, max_bytes: usize) -> Option<String> {
+        let text = self.files.get(&norm_path(path))?;
+        let mut end = max_bytes.min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        Some(text[..end].to_string())
+    }
+
+    fn running(&self, program: &Path) -> Option<bool> {
+        self.processes.running(program)
+    }
+
+    fn broad_folders(&self) -> Broad {
+        Broad {
+            windows: self.windows_folder(),
+            exact: self.broad.iter().map(PathBuf::from).collect(),
+        }
+    }
+
     fn to_local(&self, utc_filetime: u64) -> Option<u64> {
         let shift = self.utc_offset_minutes * 60 * 10_000_000;
         u64::try_from(i128::from(utc_filetime) + i128::from(shift)).ok()
@@ -422,6 +525,26 @@ impl StartupView for FixtureStartupView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_that_will_not_say_its_path_makes_running_unknown() {
+        let processes = Processes {
+            paths: ["c:\\program files\\a\\a.exe".to_string()].into(),
+            opaque: ["msmpeng.exe".to_string()].into(),
+        };
+        assert_eq!(
+            processes.running(Path::new("C:/Program Files/A/A.exe")),
+            Some(true)
+        );
+        assert_eq!(
+            processes.running(Path::new("C:\\ProgramData\\Defender\\MsMpEng.exe")),
+            None
+        );
+        assert_eq!(
+            processes.running(Path::new("C:\\Program Files\\B\\b.exe")),
+            Some(false)
+        );
+    }
 
     #[test]
     fn binary_values_are_read_from_hex() {

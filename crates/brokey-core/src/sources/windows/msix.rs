@@ -1329,6 +1329,23 @@ impl Source for Msix {
         let aumid = self.app_user_model_ids(id).into_iter().next()?;
         crate::launch::apps_folder(&aumid)
     }
+
+    /// A path in an installed package's own folder, its `InstalledLocation`.
+    fn owners_of(&self, paths: &[PathBuf]) -> Vec<crate::Claim> {
+        use crate::startup::report::owned_by_folders;
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let folders: Vec<(PathBuf, String)> = self
+            .applications()
+            .into_iter()
+            .filter_map(|p| {
+                let dir = p.installed_path.as_deref()?;
+                Some((PathBuf::from(dir), p.family_name.clone()))
+            })
+            .collect();
+        owned_by_folders(paths, &folders)
+    }
 }
 
 impl Msix {

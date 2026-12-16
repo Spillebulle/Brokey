@@ -10,6 +10,7 @@
 pub mod classify;
 pub mod desktop;
 pub mod linux;
+pub mod report;
 pub mod scripts;
 pub mod switch;
 pub mod units;
@@ -53,6 +54,8 @@ pub struct LinuxFacts {
     /// A sentence the reader gives for why this cannot be switched, which
     /// wins over every other reason: a masked unit, a Plasma session script.
     pub held: Option<String>,
+    /// An autostart entry's `Icon=`, a theme name or a path.
+    pub icon: Option<String>,
 }
 
 /// Where an entry is registered. Serialised only inside a switch's own

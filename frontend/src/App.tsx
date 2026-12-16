@@ -7,7 +7,7 @@ import { onPlanDone, subscribeActivity, useActivity } from "./activity/store";
 import * as api from "./api";
 import { Toasts } from "./components/Toast";
 import { toast } from "./components/toastStore";
-import { AppDetailPage, DriversPage, FeaturesPage, InstalledPage, SearchPage, SettingsPage, UpdatesPage } from "./pages";
+import { AppDetailPage, DriversPage, FeaturesPage, InstalledPage, SearchPage, SettingsPage, StartupDetailPage, StartupPage, UpdatesPage } from "./pages";
 import { useShortcuts } from "./shell/keys";
 import { Shell } from "./shell/Shell";
 import { startShowing } from "./shell/show";
@@ -44,6 +44,7 @@ async function packageName(ref: PackageRef): Promise<string> {
 function Page() {
   const view = useShell((s) => s.view);
   const appKey = useShell((s) => s.appKey);
+  const startupKey = useShell((s) => s.startupKey);
   switch (view) {
     case "search":
       return <SearchPage />;
@@ -53,6 +54,10 @@ function Page() {
       return <InstalledPage />;
     case "updates":
       return <UpdatesPage />;
+    case "startup":
+      return <StartupPage />;
+    case "startupEntry":
+      return <StartupDetailPage key={startupKey} id={startupKey} />;
     case "drivers":
       return <DriversPage />;
     case "features":

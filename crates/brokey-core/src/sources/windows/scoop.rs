@@ -943,6 +943,20 @@ impl Source for Scoop {
     fn launcher(&self, id: &str) -> Option<crate::launch::Launch> {
         launcher_in(&self.root, id, &super::shortcut::start_menu())
     }
+
+    /// A path in an app's own directory, `apps\<name>`.
+    fn owners_of(&self, paths: &[PathBuf]) -> Vec<crate::Claim> {
+        use crate::startup::report::owned_by_folders;
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let apps = self.apps_dir();
+        let folders: Vec<(PathBuf, String)> = read_installed(&apps)
+            .into_iter()
+            .map(|(name, _)| (apps.join(&name), name))
+            .collect();
+        owned_by_folders(paths, &folders)
+    }
 }
 
 /// How to open the app `id` installed under `root`, given the machine's

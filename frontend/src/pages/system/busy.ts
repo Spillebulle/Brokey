@@ -15,6 +15,8 @@ export interface Busy {
   sources: Set<SourceKind>;
   /** Sources whose tool a live plan is setting up. */
   setups: Set<SourceKind>;
+  /** Startup entry ids a live plan is switching, with the position asked for. */
+  entries: Map<string, boolean>;
 }
 
 export function refKey(ref: PackageRef): string {
@@ -27,16 +29,18 @@ export function useBusy(): Busy {
     const refs = new Set<string>();
     const sources = new Set<SourceKind>();
     const setups = new Set<SourceKind>();
+    const entries = new Map<string, boolean>();
     for (const status of Object.values(plans)) {
       if (!LIVE.has(status.state)) continue;
       for (const op of status.plan.ops) {
         if (op.op === "updateall") sources.add(op.source);
         else if (op.op === "setup") setups.add(op.source);
-        else if (op.op === "refresh" || op.op === "clearleftovers" || op.op === "restore" || op.op === "emptyholding" || op.op === "startup") continue;
+        else if (op.op === "startup") entries.set(op.entry, op.on);
+        else if (op.op === "refresh" || op.op === "clearleftovers" || op.op === "restore" || op.op === "emptyholding") continue;
         else refs.add(refKey(op.package));
       }
     }
-    return { refs, sources, setups };
+    return { refs, sources, setups, entries };
   }, [plans]);
 }
 

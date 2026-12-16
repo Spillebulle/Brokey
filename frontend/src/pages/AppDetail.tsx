@@ -28,11 +28,14 @@ import {
 } from "../components";
 import { formatCount, looksNumeric } from "../format";
 import { useShow } from "../shell/show";
-import { useShell } from "../shell/store";
-import type { App, Edition, Package as Pkg, Screenshot } from "../types";
+import { selectIsWindows, useShell } from "../shell/store";
+import type { App, Edition, Package as Pkg, Screenshot, StartupEntry } from "../types";
 import { editionKey, editionLabel, installTitle, needsSetup, opsToInstall, refKey, refOf, setupNote, useBusyRefs } from "./app/editions";
 import { findApp, useSearch } from "./search/store";
+import { EntrySwitch, useStateWords } from "./startup/StartupRow";
+import { entriesFor, startsLabel, useStartup } from "./startup/store";
 import "./app/app.css";
+import "./startup/startup.css";
 
 /** "PackageManager" reads as code; "Package Manager" reads as a word. The ids are AppStream's, so nothing else is changed. */
 function categoryLabel(id: string): string {
@@ -122,10 +125,49 @@ function facts(p: Pkg): Fact[] {
   return out;
 }
 
+function StartsWithEntry({ entry }: { entry: StartupEntry }) {
+  return (
+    <span className="su-app-entry">
+      <EntrySwitch entry={entry} />
+      <span>{entry.name}</span>
+      <span className="bk-dim bk-small">{useStateWords(entry)}</span>
+    </span>
+  );
+}
+
+/** "Starts with Windows": each entry the application owns with its switch, and the way to the Startup page filtered to it. */
+function StartsWith({ app, entries }: { app: App; entries: StartupEntry[] }) {
+  const go = useShell((s) => s.go);
+  const see = () => {
+    useStartup.getState().setQuery(app.name);
+    go("startup");
+  };
+  return (
+    <span className="su-app-entries">
+      {entries.map((e) => (
+        <StartsWithEntry key={e.id} entry={e} />
+      ))}
+      <button type="button" className="su-link" title={`Opens Startup, filtered to ${app.name}.`} onClick={see}>
+        See it on the Startup page
+      </button>
+    </span>
+  );
+}
+
 function Detail({ app }: { app: App }) {
   const back = useShell((s) => s.back);
   const statuses = useShell((s) => s.sources);
+  const windows = useShell(selectIsWindows);
+  const settingsLoaded = useShell((s) => s.settings !== null);
   const busy = useBusyRefs();
+  const startupReport = useStartup((s) => s.report);
+  useEffect(() => {
+    if (settingsLoaded) useStartup.getState().ensure();
+  }, [settingsLoaded]);
+  const startupEntries = useMemo(
+    () => app.editions.filter((e) => e.package.installed).flatMap((e) => entriesFor(startupReport, refOf(e))),
+    [app, startupReport],
+  );
 
   const refs = useMemo(() => app.editions.map(refOf), [app]);
   const refsKey = refs.map(refKey).join(",");
@@ -398,7 +440,11 @@ function Detail({ app }: { app: App }) {
 
           <section className="bk-appdetail-section" aria-label="Details">
             <h3 className="bk-section-title">Details</h3>
-            {loading ? <FactSkeleton /> : <FactList items={facts(pkg)} />}
+            {loading ? (
+              <FactSkeleton />
+            ) : (
+              <FactList items={startupEntries.length > 0 ? [...facts(pkg), { key: startsLabel(windows), value: <StartsWith app={app} entries={startupEntries} /> }] : facts(pkg)} />
+            )}
           </section>
 
           {pkgbuild ? (

@@ -25,7 +25,7 @@ use brokey_core::cleanup::holding::Listing;
 use brokey_core::updates::UpdateList;
 use brokey_core::{
     DriversReport, Event, FeaturesReport, Findings, Op, Package, PackageRef, Plan, Query,
-    SearchResult, SourceStatus, SystemInfo,
+    SearchResult, SourceStatus, StartupDetail, StartupReport, SystemInfo,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Invoke;
@@ -59,6 +59,9 @@ pub fn handler() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 'static 
         holding_list,
         drivers,
         features,
+        startup,
+        startup_detail,
+        startup_reveal,
         settings_get,
         settings_set,
         self_update_check,
@@ -229,6 +232,41 @@ async fn drivers(state: tauri::State<'_, AppState>) -> Result<DriversReport, Str
 #[tauri::command]
 async fn features() -> Result<FeaturesReport, String> {
     blocking(|| Ok(brokey_core::sources::windows::features::report())).await
+}
+
+/// The Startup page: everything that starts by itself, read now. Nothing is
+/// started to read it.
+#[tauri::command]
+async fn startup(
+    state: tauri::State<'_, AppState>,
+    show_system: bool,
+) -> Result<StartupReport, String> {
+    let state = state.inner().clone();
+    blocking(move || Ok(state.store().startup(show_system))).await
+}
+
+/// One entry's detail, read again by id.
+#[tauri::command]
+async fn startup_detail(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<StartupDetail, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        state
+            .store()
+            .startup_detail(&id)
+            .map_err(|e| sentence(&e.message))
+    })
+    .await
+}
+
+/// Show the folder an entry's file is in. The folder comes from the entry,
+/// read again by id, never from the page.
+#[tauri::command]
+async fn startup_reveal(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    let state = state.inner().clone();
+    blocking(move || logic::startup_reveal(&state, &id)).await
 }
 
 #[tauri::command]
@@ -552,6 +590,103 @@ pub mod logic {
             .stderr(std::process::Stdio::null())
             .spawn()
             .map_err(|e| format!("Could not start {}: {e}.", spec.program))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+
+    /// Show where a startup entry's file is in the file manager. Like
+    /// opening an application this changes nothing and never runs as root or
+    /// Administrator: the folder is worked out from the entry read again by
+    /// id (`open` in its detail), so the page cannot name a path.
+    pub fn startup_reveal(state: &AppState, id: &str) -> Result<(), String> {
+        let detail = state
+            .store()
+            .startup_detail(id)
+            .map_err(|e| sentence(&e.message))?;
+        let Some(path) = detail.open else {
+            return Err(
+                "This entry has no file or folder to show. It may be a setting kept in the registry or in a service's own record."
+                    .to_string(),
+            );
+        };
+        reveal(&path)
+    }
+
+    /// What `explorer.exe` is given to show `path`: the file selected when
+    /// it is one, the folder itself when it is one. Quoted by hand, since
+    /// Explorer reads a comma as the end of a switch. A path cannot hold a
+    /// quote on Windows, so one is refused rather than escaped.
+    pub fn explorer_argument(path: &std::path::Path) -> Result<String, String> {
+        let text = path.to_string_lossy();
+        if text.contains('"') {
+            return Err(format!(
+                "{text} has a quotation mark in it, which a Windows path cannot, so Brokey will not show it."
+            ));
+        }
+        Ok(if path.is_dir() {
+            format!("\"{text}\"")
+        } else {
+            format!("/select,\"{text}\"")
+        })
+    }
+
+    /// Hand the folder to `explorer.exe` at the user's own level: never
+    /// `ShellExecuteW`, never `runas`.
+    #[cfg(windows)]
+    pub fn reveal(path: &std::path::Path) -> Result<(), String> {
+        use std::os::windows::process::CommandExt;
+        if !path.exists() {
+            return Err(format!(
+                "{} is no longer there, so Brokey cannot show it. It may have been removed or moved since the list was read.",
+                path.display()
+            ));
+        }
+        let mut child = std::process::Command::new("explorer.exe")
+            .raw_arg(explorer_argument(path)?)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Could not start explorer.exe: {e}."))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+
+    /// `gio open` on the folder, as the user.
+    #[cfg(unix)]
+    pub fn reveal(path: &std::path::Path) -> Result<(), String> {
+        use std::os::unix::process::CommandExt;
+        let folder = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        if !folder.exists() {
+            return Err(format!(
+                "{} is no longer there, so Brokey cannot show it. It may have been removed or moved since the list was read.",
+                folder.display()
+            ));
+        }
+        let mut child = std::process::Command::new("gio")
+            .arg("open")
+            .arg(folder)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    "gio is not installed, so Brokey cannot show folders. Install glib2 (it provides gio) and try again."
+                        .to_string()
+                } else {
+                    format!("Could not start gio: {e}.")
+                }
+            })?;
         std::thread::spawn(move || {
             let _ = child.wait();
         });
@@ -976,6 +1111,21 @@ mod tests {
         );
         assert_eq!(sentence("Really?"), "Really?");
         assert!(sentence("   ").contains("did not say what"));
+    }
+
+    #[test]
+    fn explorer_is_told_to_select_a_file_and_open_a_folder() {
+        let dir = std::env::temp_dir();
+        assert_eq!(
+            super::logic::explorer_argument(&dir).unwrap(),
+            format!("\"{}\"", dir.display())
+        );
+        let missing = dir.join("no one made this.lnk");
+        assert_eq!(
+            super::logic::explorer_argument(&missing).unwrap(),
+            format!("/select,\"{}\"", missing.display())
+        );
+        assert!(super::logic::explorer_argument(std::path::Path::new("a\"b")).is_err());
     }
 
     #[test]
