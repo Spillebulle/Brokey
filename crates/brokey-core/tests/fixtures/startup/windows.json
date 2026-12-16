@@ -67,6 +67,9 @@
       },
       "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\SystemAppData\\MSTeams_8wekyb3d8bbwe\\TeamsTfwStartupTask": {
         "values": [["State", {"dword": 4}]]
+      },
+      "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\SystemAppData\\Acme.Tray_abc123\\TrayStartup": {
+        "values": [["State", {"dword": 3}]]
       }
     },
     "Hklm": {
@@ -254,6 +257,7 @@
     }
   ],
   "unreadable_tasks": 2,
+  "utc_offset_minutes": 60,
   "store_tasks": [
     {
       "family": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0",
@@ -278,6 +282,13 @@
       "display_name": "Claude",
       "exe": "C:\\Program Files\\WindowsApps\\Claude_1.0.0.0_x64__pzs8sxrjxfjjc\\Claude.exe",
       "default_enabled": false
+    },
+    {
+      "family": "Acme.Tray_abc123",
+      "task_id": "TrayStartup",
+      "display_name": "Acme Tray",
+      "exe": "C:\\Program Files\\WindowsApps\\Acme.Tray_1.0.0.0_x64__abc123\\tray.exe",
+      "default_enabled": true
     }
   ]
 }

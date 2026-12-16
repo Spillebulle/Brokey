@@ -27,14 +27,14 @@ const SCRIPT_EXTENSIONS: &[&str] = &[
 /// Arguments that make the next text a script of its own rather than a file.
 const INLINE: &[&str] = &["-c", "-command", "-e", "-encodedcommand", "-eval", "-ec"];
 
-fn file_stem(path: &str) -> String {
+pub(crate) fn file_stem(path: &str) -> String {
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
     let lower = name.to_lowercase();
     lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
 }
 
 /// Split text into words, honouring double and single quotes.
-fn words(text: &str) -> Vec<String> {
+pub(crate) fn words(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
@@ -60,6 +60,12 @@ fn words(text: &str) -> Vec<String> {
         out.push(current);
     }
     out
+}
+
+/// Whether a program is one of the interpreters shown as their script,
+/// matched on the file stem without regard to case.
+pub(crate) fn is_interpreter(program: &str) -> bool {
+    INTERPRETERS.contains(&file_stem(program).as_str())
 }
 
 fn has_script_extension(word: &str) -> bool {

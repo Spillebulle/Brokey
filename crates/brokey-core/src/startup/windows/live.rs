@@ -153,12 +153,10 @@ fn indirect(text: &str) -> Option<String> {
 }
 
 mod sign {
-    //! Who signed a file. [`verified`] checks the signature, its own
-    //! Authenticode one or the catalogue Windows signed it in, which is how
-    //! Windows' own programs are signed; revocation is not checked and
-    //! nothing is fetched from the network. [`claimed`] reads the name from
-    //! the file's own signature without hashing the file, which for a large
-    //! program is the difference between a millisecond and half a second.
+    //! Who signed a file, when the signature verifies: its own Authenticode
+    //! signature, or the catalogue Windows signed it in, which is how
+    //! Windows' own programs are signed. Revocation is not checked and
+    //! nothing is fetched from the network.
 
     use super::wide;
     use std::path::Path;
@@ -169,11 +167,7 @@ mod sign {
         CryptCATAdminReleaseContext, CryptCATCatalogInfoFromContext,
     };
     use windows_sys::Win32::Security::Cryptography::{
-        CERT_CONTEXT, CERT_FIND_SUBJECT_CERT, CERT_INFO, CERT_NAME_SIMPLE_DISPLAY_TYPE,
-        CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED, CERT_QUERY_FORMAT_FLAG_BINARY,
-        CERT_QUERY_OBJECT_FILE, CMSG_SIGNER_INFO, CMSG_SIGNER_INFO_PARAM, CertCloseStore,
-        CertFindCertificateInStore, CertFreeCertificateContext, CertGetNameStringW, CryptMsgClose,
-        CryptMsgGetParam, CryptQueryObject, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+        CERT_CONTEXT, CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW,
     };
     use windows_sys::Win32::Security::WinTrust::{
         WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_CATALOG_INFO, WINTRUST_DATA,
@@ -189,79 +183,6 @@ mod sign {
     pub fn verified(path: &Path) -> Option<String> {
         let path = wide(path);
         embedded(&path).or_else(|| catalogue(&path))
-    }
-
-    /// The simple display name the file's own signature names, unverified.
-    pub fn claimed(path: &Path) -> Option<String> {
-        let path = wide(path);
-        // SAFETY: every handle and context is released on each path that
-        // obtained it, and the signer info buffer outlives the search that
-        // reads its issuer and serial number.
-        unsafe {
-            let mut encoding = 0;
-            let mut content = 0;
-            let mut format = 0;
-            let mut store = std::ptr::null_mut();
-            let mut msg = std::ptr::null_mut();
-            if CryptQueryObject(
-                CERT_QUERY_OBJECT_FILE,
-                path.as_ptr().cast(),
-                CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
-                CERT_QUERY_FORMAT_FLAG_BINARY,
-                0,
-                &mut encoding,
-                &mut content,
-                &mut format,
-                &mut store,
-                &mut msg,
-                std::ptr::null_mut(),
-            ) == 0
-            {
-                return None;
-            }
-            let mut size = 0u32;
-            let mut name = None;
-            if CryptMsgGetParam(
-                msg,
-                CMSG_SIGNER_INFO_PARAM,
-                0,
-                std::ptr::null_mut(),
-                &mut size,
-            ) != 0
-                && size > 0
-            {
-                // u64 keeps the buffer aligned for the structure read from it.
-                let mut buf = vec![0u64; (size as usize).div_ceil(8)];
-                if CryptMsgGetParam(
-                    msg,
-                    CMSG_SIGNER_INFO_PARAM,
-                    0,
-                    buf.as_mut_ptr().cast(),
-                    &mut size,
-                ) != 0
-                {
-                    let info = &*(buf.as_ptr() as *const CMSG_SIGNER_INFO);
-                    let mut wanted: CERT_INFO = std::mem::zeroed();
-                    wanted.Issuer = info.Issuer;
-                    wanted.SerialNumber = info.SerialNumber;
-                    let cert: *const CERT_CONTEXT = CertFindCertificateInStore(
-                        store,
-                        X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
-                        0,
-                        CERT_FIND_SUBJECT_CERT,
-                        (&wanted as *const CERT_INFO).cast(),
-                        std::ptr::null(),
-                    );
-                    if !cert.is_null() {
-                        name = cert_name(cert);
-                        CertFreeCertificateContext(cert);
-                    }
-                }
-            }
-            CryptMsgClose(msg);
-            CertCloseStore(store, 0);
-            name
-        }
     }
 
     unsafe fn cert_name(cert: *const CERT_CONTEXT) -> Option<String> {
@@ -546,7 +467,8 @@ fn current_sid() -> Option<String> {
         }
         let mut size = 0u32;
         GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut size);
-        let mut buf = vec![0u8; size as usize];
+        // u64 keeps the buffer aligned for the TOKEN_USER read from it.
+        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
         let ok = size > 0
             && GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), size, &mut size) != 0;
         CloseHandle(token);
@@ -926,19 +848,17 @@ impl StartupView for LiveStartupView {
         if let Some(known) = self.signers.borrow().get(program) {
             return known.clone();
         }
-        // Only inside the Windows folder does the signer decide whose an
-        // entry is, so only there is it worth verifying.
+        // Only inside the Windows folder does a signer decide whose an entry
+        // is, and nothing shows it elsewhere yet. Verifying costs up to half
+        // a second for a large program, so it is done only where it counts,
+        // judged by the same test `windows_own` uses.
         let root = self
             .env("SystemRoot")
             .unwrap_or_else(|| r"C:\Windows".into());
-        let inside = program
-            .to_string_lossy()
-            .to_lowercase()
-            .starts_with(&format!("{}\\", root.trim_end_matches('\\').to_lowercase()));
-        let found = if inside {
+        let found = if crate::startup::classify::inside_system_root(program, Path::new(&root)) {
             sign::verified(program)
         } else {
-            sign::claimed(program)
+            None
         };
         self.signers
             .borrow_mut()
@@ -1025,6 +945,29 @@ impl StartupView for LiveStartupView {
 
     fn env(&self, name: &str) -> Option<String> {
         std::env::var(name).ok().filter(|v| !v.is_empty())
+    }
+
+    /// Through the time zone's rules for that date, so a summer date gets
+    /// summer time whatever today is.
+    fn to_local(&self, utc_filetime: u64) -> Option<u64> {
+        use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+        use windows_sys::Win32::System::Time::{
+            FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+        };
+        let utc = FILETIME {
+            dwLowDateTime: utc_filetime as u32,
+            dwHighDateTime: (utc_filetime >> 32) as u32,
+        };
+        // SAFETY: plain-data in and out parameters on this stack frame.
+        unsafe {
+            let mut system: SYSTEMTIME = std::mem::zeroed();
+            let mut local: SYSTEMTIME = std::mem::zeroed();
+            let mut out: FILETIME = std::mem::zeroed();
+            (FileTimeToSystemTime(&utc, &mut system) != 0
+                && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &system, &mut local) != 0
+                && SystemTimeToFileTime(&local, &mut out) != 0)
+                .then(|| u64::from(out.dwHighDateTime) << 32 | u64::from(out.dwLowDateTime))
+        }
     }
 }
 

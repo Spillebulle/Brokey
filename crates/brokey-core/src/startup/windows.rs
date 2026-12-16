@@ -163,6 +163,13 @@ fn program_of(view: &dyn StartupView, command: &str) -> Option<(PathBuf, Vec<Str
     }
     let exists = |p: &Path| view.exists(p);
     let (program, args) = split(&line, &exists)?;
+    Some((found_bare(view, program), args))
+}
+
+/// A bare program name (`doskey`, `explorer.exe`) looked for where Windows
+/// keeps its own programs; any other path as it is.
+fn found_bare(view: &dyn StartupView, program: PathBuf) -> PathBuf {
+    let root = system_root(view);
     let text = program.to_string_lossy().into_owned();
     if !has_separator(&text) {
         let named = |name: &str| {
@@ -180,10 +187,10 @@ fn program_of(view: &dyn StartupView, command: &str) -> Option<(PathBuf, Vec<Str
                 .flatten()
         });
         if let Some(found) = found {
-            return Some((found, args));
+            return found;
         }
     }
-    Some((program, args))
+    program
 }
 
 fn set_program(view: &dyn StartupView, raw: &mut Raw, command: &str) {
@@ -323,7 +330,7 @@ impl Reader<'_> {
                     &name,
                     command,
                 );
-                switched(&mut raw, approvals.get(&name.to_lowercase()));
+                switched(self.view, &mut raw, approvals.get(&name.to_lowercase()));
                 self.out.push(raw);
             }
         }
@@ -412,7 +419,11 @@ impl Reader<'_> {
                     None => {}
                 }
                 fact(&mut raw, "Registered in", dir.to_string_lossy(), true);
-                switched(&mut raw, approvals.get(&file_name.to_lowercase()));
+                switched(
+                    self.view,
+                    &mut raw,
+                    approvals.get(&file_name.to_lowercase()),
+                );
                 self.out.push(raw);
             }
         }
@@ -541,7 +552,7 @@ impl Reader<'_> {
                 } else {
                     "automatic"
                 };
-                format!("Manual. Brokey switched it from {was}")
+                format!("Manual, switched off by Brokey from {was}")
             } else if service.delayed {
                 "Automatic, delayed".to_string()
             } else {
@@ -759,12 +770,14 @@ impl Reader<'_> {
 }
 
 /// Whether a `StartupApproved` value says on, and when it was switched off.
-fn switched(raw: &mut Raw, approval: Option<&Vec<u8>>) {
+/// The time is shown in local time, as a task's last run is.
+fn switched(view: &dyn StartupView, raw: &mut Raw, approval: Option<&Vec<u8>>) {
     raw.on = approved(approval.map(Vec::as_slice));
     if !raw.on
         && let Some(time) = approval.and_then(|b| b.get(4..12))
         && let Ok(time) = <[u8; 8]>::try_from(time)
-        && let Some(text) = filetime_text(u64::from_le_bytes(time))
+        && let Some(local) = view.to_local(u64::from_le_bytes(time))
+        && let Some(text) = filetime_text(local)
     {
         fact(raw, "Switched off", text, false);
     }
@@ -811,7 +824,17 @@ fn task_raw(view: &dyn StartupView, task: &TaskInfo) -> Option<Raw> {
         Location::Task(task.path.clone()),
     );
     raw.on = task.enabled;
-    set_program(view, &mut raw, &command);
+    // The scheduler keeps the program and its arguments apart, so the path
+    // is the program as it is, expanded, and only the arguments are split.
+    if let Some(action) = task.actions.first() {
+        let env = |name: &str| view.env(name);
+        let path = expand(&action.path, &env);
+        let path = path.trim().trim_matches('"').trim();
+        if !path.is_empty() {
+            raw.program = Some(found_bare(view, PathBuf::from(path)));
+            raw.args = split_args(&expand(&action.arguments, &env));
+        }
+    }
     let when = |label: &str, delay: Option<&String>| match delay.and_then(|d| delay_text(d)) {
         Some(after) => format!("{label}, after {after}"),
         None => label.to_string(),
@@ -994,13 +1017,14 @@ fn date_text(unix_seconds: i64) -> String {
     )
 }
 
-/// A FILETIME (100 ns since 1601, UTC) as text, `None` when it is zero.
+/// A FILETIME (100 ns since 1601) as text, in whatever zone it is already
+/// in: the readers turn it into local time first. `None` when it is zero.
 pub fn filetime_text(filetime: u64) -> Option<String> {
     if filetime == 0 {
         return None;
     }
     let unix = (filetime / 10_000_000) as i64 - 11_644_473_600;
-    Some(format!("{} UTC", date_text(unix)))
+    Some(date_text(unix))
 }
 
 /// An OLE automation date (days since 1899-12-30, local time) as text.

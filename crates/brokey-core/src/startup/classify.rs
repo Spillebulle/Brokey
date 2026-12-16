@@ -36,10 +36,163 @@ fn norm(path: &str) -> String {
     path.to_lowercase().replace('/', "\\")
 }
 
+/// Folders inside the Windows folder that a standard user can write to, as
+/// paths below it. A file in one is never Windows' own, whoever signed it.
+pub const WRITABLE_UNDER_SYSTEM_ROOT: &[&str] = &[
+    "temp",
+    "tasks",
+    "tracing",
+    "debug",
+    "registration\\crmlog",
+    "system32\\tasks",
+    "syswow64\\tasks",
+    "system32\\spool\\drivers\\color",
+    "system32\\microsoft\\crypto\\rsa\\machinekeys",
+    "syswow64\\microsoft\\crypto\\rsa\\machinekeys",
+    "system32\\com\\dmp",
+    "syswow64\\com\\dmp",
+];
+
+/// A path made comparable: lower case, backslashes, quotes and a `\\?\`
+/// prefix gone, `.` and `..` resolved. `None` for one that cannot be judged:
+/// relative, or carrying a stream name (`x.exe:ads`).
+fn canonical(path: &str) -> Option<String> {
+    let mut p = norm(path.trim().trim_matches('"'));
+    if let Some(rest) = p.strip_prefix("\\\\?\\") {
+        p = rest.to_string();
+    }
+    let unc = p.starts_with("\\\\");
+    let drive = p.len() >= 3 && p.as_bytes()[1] == b':' && p.as_bytes()[2] == b'\\';
+    if !unc && !drive {
+        return None;
+    }
+    if !unc && p[2..].contains(':') {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    let body = if unc { &p[2..] } else { &p[..] };
+    for part in body.split('\\') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.len() <= 1 {
+                    return None;
+                }
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    let joined = parts.join("\\");
+    Some(if unc { format!("\\\\{joined}") } else { joined })
+}
+
+/// Whether `path` lies inside the Windows folder `root`, compared without
+/// regard to case or to which slash. The page and the live view both ask
+/// this, so a signature is verified exactly where it decides something.
+pub fn inside_system_root(path: &Path, root: &Path) -> bool {
+    let (Some(path), Some(root)) = (
+        canonical(&path.to_string_lossy()),
+        canonical(&root.to_string_lossy()),
+    ) else {
+        return false;
+    };
+    path.starts_with(&format!("{root}\\"))
+}
+
+/// Inside the Windows folder, and not in a part of it a standard user can
+/// write to or where vendors' drivers keep their programs.
+fn in_windows_proper(path: &Path, root: &Path) -> bool {
+    if !inside_system_root(path, root) {
+        return false;
+    }
+    let (Some(path), Some(root)) = (
+        canonical(&path.to_string_lossy()),
+        canonical(&root.to_string_lossy()),
+    ) else {
+        return false;
+    };
+    let below = &path[root.len() + 1..];
+    let under = |dir: &str| below == dir || below.starts_with(&format!("{dir}\\"));
+    !under("system32\\driverstore") && !WRITABLE_UNDER_SYSTEM_ROOT.iter().any(|w| under(w))
+}
+
+/// Programs that run whatever their arguments name. A signature on one of
+/// these says nothing about what it is told to run.
+fn is_host(program: &Path, args: &[String]) -> bool {
+    let text = program.to_string_lossy();
+    if super::scripts::is_interpreter(&text) {
+        return true;
+    }
+    match super::scripts::file_stem(&text).as_str() {
+        "rundll32" | "regsvr32" | "msiexec" | "conhost" => true,
+        "explorer" => args.iter().any(|a| !a.trim().is_empty()),
+        _ => false,
+    }
+}
+
+/// Whether a host's arguments keep it inside Windows' own files: every
+/// argument that names a file names one in the Windows folder proper. An
+/// interpreter's bare word may be inline code, so it is not accepted either.
+fn host_arguments_are_windows(program: &Path, args: &[String], root: &Path) -> bool {
+    let interpreter = super::scripts::is_interpreter(&program.to_string_lossy());
+    for word in super::scripts::words(&args.join(" ")) {
+        let word = word.trim();
+        if word.is_empty() {
+            continue;
+        }
+        let lower = word.to_lowercase();
+        // A path anywhere in the word: `C:\x\a.dll,Entry`, `/i:C:\x\a.sct`.
+        let start = lower
+            .char_indices()
+            .find(|&(i, _)| {
+                let b = lower.as_bytes();
+                (b[i].is_ascii_alphabetic()
+                    && b.get(i + 1) == Some(&b':')
+                    && matches!(b.get(i + 2), Some(b'\\' | b'/')))
+                    || lower[i..].starts_with("\\\\")
+                    || lower[i..].starts_with("//")
+            })
+            .map(|(i, _)| i);
+        if let Some(start) = start {
+            let path = word[start..].split([',', '"', ';']).next().unwrap_or("");
+            if !in_windows_proper(Path::new(path), root) {
+                return false;
+            }
+            continue;
+        }
+        if lower.starts_with('-') || lower.starts_with('/') {
+            // A flag; one with a relative path in it names a file elsewhere.
+            if lower[1..].contains('\\') || lower[1..].contains('/') {
+                return false;
+            }
+            continue;
+        }
+        // A bare word: a file name relative to wherever it runs, or, for an
+        // interpreter, code. Either is not Windows' own.
+        let names_file = word.contains('\\') || word.contains('/') || {
+            let name = word.split(',').next().unwrap_or(word);
+            name.rsplit_once('.').is_some_and(|(stem, ext)| {
+                !stem.is_empty()
+                    && (1..=4).contains(&ext.len())
+                    && ext.chars().all(|c| c.is_ascii_alphanumeric())
+                    && ext.chars().any(|c| c.is_ascii_alphabetic())
+            })
+        };
+        if names_file || interpreter {
+            return false;
+        }
+    }
+    true
+}
+
 /// Windows' own: a program inside the Windows folder signed by Microsoft, or
 /// a task under `\Microsoft\Windows\`. Vendor services in `DriverStore`,
-/// unsigned files in System32 and Microsoft's applications elsewhere (OneDrive,
-/// Edge's updater) are the owner's.
+/// files in the parts of the Windows folder a user can write to, unsigned
+/// files in System32 and Microsoft's applications elsewhere (OneDrive, Edge's
+/// updater) are the owner's. A host (an interpreter, `rundll32`, `regsvr32`,
+/// `msiexec`, `conhost`, `explorer` with arguments) is Windows' own only when
+/// everything it is told to run is too.
 pub fn windows_own(raw: &Raw, system_root: &Path) -> bool {
     if let Location::Task(path) = &raw.location
         && norm(path).starts_with("\\microsoft\\windows\\")
@@ -49,21 +202,17 @@ pub fn windows_own(raw: &Raw, system_root: &Path) -> bool {
     let Some(program) = &raw.program else {
         return false;
     };
-    let program = norm(&program.to_string_lossy());
-    let mut root = norm(&system_root.to_string_lossy());
-    while root.ends_with('\\') {
-        root.pop();
-    }
-    if root.is_empty() || !program.starts_with(&format!("{root}\\")) {
+    if !in_windows_proper(program, system_root) {
         return false;
     }
-    if program.contains("\\system32\\driverstore\\") {
-        return false;
-    }
-    raw.signer.as_ref().is_some_and(|signer| {
+    let signed = raw.signer.as_ref().is_some_and(|signer| {
         let signer = signer.to_lowercase();
         signer.contains("microsoft windows") || signer.contains("microsoft corporation")
-    })
+    });
+    if !signed {
+        return false;
+    }
+    !is_host(program, &raw.args) || host_arguments_are_windows(program, &raw.args, system_root)
 }
 
 /// The system's own on Linux: what the distribution's presets enable, the
@@ -212,6 +361,87 @@ mod tests {
         assert!(own(
             "c:/windows/system32/a.exe",
             Some("CN=Microsoft Corporation")
+        ));
+    }
+
+    fn own_with(program: &str, args: &[&str]) -> bool {
+        let mut r = win(program, Some("Microsoft Windows"));
+        r.args = args.iter().map(|a| a.to_string()).collect();
+        windows_own(&r, Path::new(ROOT))
+    }
+
+    #[test]
+    fn inside_the_windows_folder_is_judged_whatever_the_slashes() {
+        let root = Path::new(ROOT);
+        assert!(inside_system_root(Path::new("C:/Windows/Temp/x.exe"), root));
+        assert!(inside_system_root(
+            Path::new("c:\\WINDOWS\\system32\\a.exe"),
+            root
+        ));
+        assert!(inside_system_root(
+            Path::new("C:\\Windows\\a.exe"),
+            Path::new("c:/windows/")
+        ));
+        assert!(!inside_system_root(
+            Path::new("C:\\WindowsApps\\a.exe"),
+            root
+        ));
+        assert!(!inside_system_root(
+            Path::new("C:\\Windows\\..\\Users\\x\\a.exe"),
+            root
+        ));
+        assert!(!inside_system_root(
+            Path::new("C:\\Windows\\a.exe:ads"),
+            root
+        ));
+        assert!(!inside_system_root(Path::new("Windows\\a.exe"), root));
+        // Forward slashes into a writable folder are still that folder.
+        assert!(!own("C:/Windows/Temp/x.exe", Some("Microsoft Windows")));
+    }
+
+    #[test]
+    fn a_microsoft_signed_file_where_a_user_can_write_is_yours() {
+        let ms = Some("Microsoft Windows");
+        assert!(!own("C:\\Windows\\Temp\\x.exe", ms));
+        assert!(!own("C:\\Windows\\Tasks\\x.exe", ms));
+        assert!(!own(
+            "C:\\Windows\\System32\\spool\\drivers\\color\\x.exe",
+            ms
+        ));
+        assert!(!own("C:\\Windows\\SysWOW64\\com\\dmp\\x.exe", ms));
+        assert!(own("C:\\Windows\\System32\\tasklist.exe", ms));
+    }
+
+    #[test]
+    fn a_host_is_windows_own_only_with_windows_arguments() {
+        let rundll = "C:\\Windows\\System32\\rundll32.exe";
+        assert!(!own_with(rundll, &["C:\\Users\\x\\evil.dll,Run"]));
+        assert!(own_with(
+            rundll,
+            &["C:\\Windows\\System32\\shell32.dll,Control_RunDLL"]
+        ));
+        assert!(!own_with(rundll, &["C:\\Windows\\Temp\\a.dll,Run"]));
+        assert!(!own_with(rundll, &["evil.dll,Run"]));
+        let ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+        assert!(!own_with(ps, &["-File", "C:\\Users\\x\\a.ps1"]));
+        assert!(!own_with(ps, &["-Command", "iex", "(gc", "x)"]));
+        assert!(own_with(
+            ps,
+            &["-NoProfile", "-File", "\"C:\\Windows\\System32\\a.ps1\""]
+        ));
+        assert!(!own_with(
+            "C:\\Windows\\System32\\regsvr32.exe",
+            &["/s", "/i:C:\\Users\\x\\a.sct", "scrobj.dll"]
+        ));
+        assert!(!own_with(
+            "C:\\Windows\\explorer.exe",
+            &["C:\\Users\\x\\a.vbs"]
+        ));
+        assert!(own_with("C:\\Windows\\explorer.exe", &[]));
+        // Not a host: its arguments are its own business.
+        assert!(own_with(
+            "C:\\Windows\\System32\\svchost.exe",
+            &["-k", "netsvcs", "-p"]
         ));
     }
 

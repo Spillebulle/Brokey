@@ -151,17 +151,20 @@ pub trait StartupView {
     /// A text file's first `max_lines` lines.
     fn read_text(&self, path: &Path, max_lines: usize) -> Option<String>;
     fn exists(&self, path: &Path) -> bool;
-    /// The simple display name of whoever signed the file. Inside the
-    /// Windows folder, where it decides whose an entry is, only a signature
-    /// that verifies counts, embedded or through a catalogue. Elsewhere it is
-    /// the name the file's own signature gives, read without verifying,
-    /// because it is only shown.
+    /// The simple display name of whoever signed the file, for a file
+    /// inside the Windows folder (as `classify::inside_system_root` judges
+    /// it) whose signature verifies, embedded or through a catalogue. `None`
+    /// anywhere else: there the signer decides nothing, and an unverified
+    /// name must never be taken for Windows'.
     fn signer(&self, program: &Path) -> Option<String>;
     fn version_info(&self, program: &Path) -> Option<VersionInfo>;
     fn services(&self) -> Listed<ServiceInfo>;
     fn tasks(&self) -> Listed<TaskInfo>;
     fn store_tasks(&self) -> Listed<StoreTask>;
     fn env(&self, name: &str) -> Option<String>;
+    /// A UTC FILETIME as the same instant in this machine's local time, so
+    /// that every time the page shows is local, as the Task Scheduler's are.
+    fn to_local(&self, utc_filetime: u64) -> Option<u64>;
 }
 
 /// A value in a snapshot. Binary is written as hex, so a `StartupApproved`
@@ -225,6 +228,8 @@ struct Snapshot {
     unreadable_services: u32,
     unreadable_tasks: u32,
     unreadable_store_tasks: u32,
+    /// Local time's offset from UTC, in minutes.
+    utc_offset_minutes: i64,
 }
 
 /// A Windows machine described in JSON, for tests.
@@ -242,6 +247,7 @@ pub struct FixtureStartupView {
     services: Listed<ServiceInfo>,
     tasks: Listed<TaskInfo>,
     store_tasks: Listed<StoreTask>,
+    utc_offset_minutes: i64,
 }
 
 /// Windows paths and keys compare without regard to case or to which slash.
@@ -303,6 +309,7 @@ impl FixtureStartupView {
                 items: snap.store_tasks,
                 unreadable: snap.unreadable_store_tasks,
             },
+            utc_offset_minutes: snap.utc_offset_minutes,
         }
     }
 
@@ -392,6 +399,11 @@ impl StartupView for FixtureStartupView {
 
     fn env(&self, name: &str) -> Option<String> {
         self.env.get(&name.to_lowercase()).cloned()
+    }
+
+    fn to_local(&self, utc_filetime: u64) -> Option<u64> {
+        let shift = self.utc_offset_minutes * 60 * 10_000_000;
+        u64::try_from(i128::from(utc_filetime) + i128::from(shift)).ok()
     }
 }
 

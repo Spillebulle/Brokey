@@ -97,7 +97,8 @@ fn an_expandable_value_is_expanded_before_splitting_and_kept_as_written() {
     );
     assert_eq!(helper.args, vec!["--tray"]);
     assert!(!helper.on);
-    assert!(fact(helper, "Switched off").is_some());
+    // 18:42 UTC, shown in the fixture's local time, an hour ahead.
+    assert_eq!(fact(helper, "Switched off"), Some("2025-02-17 19:42"));
     let health = named(&raws, "SecurityHealth");
     assert_eq!(
         health.program,
@@ -200,6 +201,10 @@ fn services_are_automatic_ones_and_those_brokey_switched_off() {
 
     let acme = named(&raws, "Acme Updater");
     assert!(!acme.on);
+    assert_eq!(
+        fact(acme, "Starts"),
+        Some("Manual, switched off by Brokey from automatic, delayed")
+    );
     assert_eq!(fact(acme, "Needed by"), Some("Acme Helper"));
 
     for absent in ["Acme Helper", "ManualSvc", "Disabled", "nvlddmkm"] {
@@ -260,6 +265,9 @@ fn store_tasks_take_their_state_and_policy_locks() {
     assert!(teams.policy_locked);
     let claude = named(&raws, "Claude");
     assert!(!claude.on, "no State: the manifest's Enabled holds");
+    let tray = named(&raws, "Acme Tray");
+    assert!(!tray.on, "State 3 is off by policy");
+    assert!(tray.policy_locked);
 }
 
 #[test]
@@ -356,10 +364,10 @@ fn times_and_delays_read_as_text() {
     assert_eq!(delay_text("PT1H2M").as_deref(), Some("1 hour 2 minutes"));
     assert_eq!(delay_text("PT0S"), None);
     assert_eq!(delay_text(""), None);
-    // 2023-01-01 00:00 UTC.
+    // 2023-01-01 00:00.
     assert_eq!(
         filetime_text(133_170_048_000_000_000).as_deref(),
-        Some("2023-01-01 00:00 UTC")
+        Some("2023-01-01 00:00")
     );
     assert_eq!(filetime_text(0), None);
     // 45000 is 2023-03-15; .5 is noon.
