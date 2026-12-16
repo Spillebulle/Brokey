@@ -436,10 +436,9 @@ impl Runner {
                 return fail(message);
             }
         }
-        Outcome {
-            ok: true,
-            message: summary_with(&plan.ops, &self.scans),
-        }
+        let message = crate::startup::switch::summary(plan)
+            .unwrap_or_else(|| summary_with(&plan.ops, &self.scans));
+        Outcome { ok: true, message }
     }
 
     /// One session step, as the user, with the user's environment plus the
@@ -1337,6 +1336,8 @@ pub fn summary_with(ops: &[Op], scans: &Scans) -> String {
                 };
             }
             Op::Restore { .. } => return "Restored the cleared items.".to_string(),
+            Op::Startup { on: true, .. } => return "Switched the entry on.".to_string(),
+            Op::Startup { on: false, .. } => return "Switched the entry off.".to_string(),
             Op::EmptyHolding { .. } => return "Emptied the holding area.".to_string(),
             Op::ForceRemove { package } => {
                 // A forced removal removes nothing itself: its scan lists
@@ -1487,6 +1488,13 @@ mod tests {
         assert_eq!(
             one(Op::EmptyHolding { holding: None }),
             "Emptied the holding area."
+        );
+        assert_eq!(
+            one(Op::Startup {
+                entry: "e".into(),
+                on: false
+            }),
+            "Switched the entry off."
         );
         assert_eq!(
             one(Op::ForceRemove {

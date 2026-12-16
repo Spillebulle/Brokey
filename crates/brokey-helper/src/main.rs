@@ -1254,4 +1254,54 @@ mod tests {
         let events = refused_by_the_helper(line);
         assert!(events.contains("only ever runs as you"), "{events}");
     }
+
+    #[cfg(windows)]
+    fn root_plan(program: &str, args: Vec<String>) -> Plan {
+        Plan {
+            id: "switch".to_string(),
+            ops: Vec::new(),
+            steps: vec![Step {
+                source: SourceKind::Arp,
+                title: "Switching off a service".to_string(),
+                command: Command {
+                    program: program.to_string(),
+                    args,
+                    env: Vec::new(),
+                    cwd: None,
+                },
+                needs_root: true,
+                weight: 1,
+            }],
+        }
+    }
+
+    /// A hand-made switch for one of Windows' own services is refused by
+    /// the closed list the helper serves with, which reads the service again
+    /// from this machine. Asked of the list rather than through `serve`, so
+    /// that a regression could never switch a real service off on the
+    /// machine running the tests.
+    #[cfg(windows)]
+    #[test]
+    fn the_helper_refuses_to_switch_a_windows_service() {
+        use brokey_core::StartupKind;
+        use brokey_core::cleanup::internal::STARTUP;
+        use brokey_core::startup::switch::SwitchPayload;
+        use brokey_core::startup::{Location, entry_id};
+        for (name, why) in [
+            ("EventLog", brokey_core::startup::classify::SYSTEM_OWN),
+            ("NoSuchServiceAtAll", "not on this machine"),
+        ] {
+            let location = Location::Service(name.to_string());
+            let payload = SwitchPayload {
+                id: entry_id(StartupKind::Service, &location),
+                on: false,
+                location,
+                kind: StartupKind::Service,
+            };
+            let plan = root_plan(STARTUP, vec![serde_json::to_string(&payload).unwrap()]);
+            let err = allow::validate_with(&plan, &allowed())
+                .expect_err("the helper never switches Windows' own service");
+            assert!(err.contains(why), "{name}: {err}");
+        }
+    }
 }

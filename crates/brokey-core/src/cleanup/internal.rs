@@ -9,6 +9,8 @@
 //! product that was removed by force). The other four, [`AWAIT_GONE`],
 //! [`SCAN`], [`SHELL_OPEN`] and [`STEAM_UNINSTALL`], only ever run as the user and are refused in
 //! a step that asks for Administrator.
+//! [`STARTUP`] switches a startup entry and is neither: whether it may run
+//! as Administrator depends on the entry, and `startup::switch` decides it.
 //!
 //! [`check`] is the rule, and it is asked twice: by the closed list before
 //! the first item of a plan moves, which refuses the whole plan, and again by
@@ -59,6 +61,10 @@ pub const SHELL_OPEN: &str = "brokey:shell-open";
 /// `args[0]` is a Steam app id, digits only. As the user only: the address
 /// `steam://uninstall/<id>` is handed to Explorer, which hands it to Steam.
 pub const STEAM_UNINSTALL: &str = "brokey:steam-uninstall";
+/// Switch one startup entry off or on. Its rule and what it writes are
+/// `startup::switch`'s; it runs as the user or as Administrator as the entry
+/// needs, and the rule decides which is allowed for which entry.
+pub const STARTUP: &str = "brokey:startup";
 
 /// The start of the uninstall key name Steam gives each game.
 pub const STEAM_APP_KEY: &str = "Steam App ";
@@ -286,8 +292,13 @@ pub(crate) fn check_with(
     roots: &Roots,
     machine: &dyn Machine,
 ) -> Result<(), String> {
-    let ask = Ask { view, machine };
     let program = step.command.program.as_str();
+    // A startup switch reads the entry again from the machine and asks the
+    // Startup page's own rules; the cleanup's view has nothing to say on it.
+    if program == STARTUP {
+        return crate::startup::switch::check_step(step);
+    }
+    let ask = Ask { view, machine };
     let root = step.needs_root;
     if !is_internal(program) || !(ROOT.contains(&program) || SESSION_ONLY.contains(&program)) {
         return Err(format!(
@@ -1294,6 +1305,11 @@ pub fn msi_items(code: &str, view: &dyn SystemView) -> Result<Vec<HoldItem>, Str
 /// for a step that succeeded with something to say; `Err` the sentence for
 /// one that failed or was refused.
 pub fn run(step: &Step, ctx: &mut InternalContext) -> Result<Option<String>, String> {
+    // The one internal step Linux has: it checks the entry again itself
+    // immediately before it writes.
+    if step.command.program == STARTUP {
+        return crate::startup::switch::run_step(step);
+    }
     #[cfg(windows)]
     {
         let roots = Roots::live();

@@ -11,6 +11,7 @@ pub mod classify;
 pub mod desktop;
 pub mod linux;
 pub mod scripts;
+pub mod switch;
 pub mod units;
 pub mod view;
 pub mod windows;
@@ -19,6 +20,7 @@ use crate::cleanup::view::Hive;
 use crate::{
     Picture, Platform, Scope, StartupEntry, StartupFact, StartupKind, StartupOwner, StartupWhen,
 };
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub use classify::{linux_system_own, locked, windows_own};
@@ -53,8 +55,10 @@ pub struct LinuxFacts {
     pub held: Option<String>,
 }
 
-/// Where an entry is registered.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where an entry is registered. Serialised only inside a switch's own
+/// step, which the closed list checks against the machine again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Location {
     Registry {
         hive: Hive,
@@ -292,6 +296,53 @@ pub fn assemble(
             .then_with(|| a.id.cmp(&b.id))
     });
     entries
+}
+
+/// The one entry with this id among `raws`, judged as [`assemble`] judges
+/// it, with no owner: the planner and the closed list need its state and
+/// whether it may be switched, not who installed it.
+pub fn pick(
+    raws: Vec<Raw>,
+    id: &str,
+    platform: Platform,
+    system_root: &Path,
+) -> Option<(Raw, StartupEntry)> {
+    let raw = raws
+        .into_iter()
+        .find(|r| entry_id(r.kind, &r.location) == id)?;
+    let entry = assemble(vec![raw.clone()], &|_| None, platform, system_root).pop()?;
+    Some((raw, entry))
+}
+
+/// The kind an id names, from the word before its first colon.
+pub fn kind_of(id: &str) -> Option<StartupKind> {
+    let word = id.split_once(':')?.0;
+    serde_json::from_value(serde_json::Value::String(word.to_string())).ok()
+}
+
+/// One entry, read again from this machine by its id: what the planner acts
+/// on, never what the page last saw. `None` when it is no longer there.
+/// The Windows folder is the one the system reports, never the
+/// environment's.
+pub fn read_entry(id: &str) -> crate::Result<Option<(Raw, StartupEntry)>> {
+    #[cfg(windows)]
+    {
+        let view = LiveStartupView::new();
+        let Some(root) = view.windows_folder() else {
+            return Err(crate::Error::new(switch::NO_WINDOWS_FOLDER));
+        };
+        let focused = switch::Focused::new(&view, kind_of(id));
+        let raws = read_windows(&focused, &mut Vec::new());
+        Ok(pick(raws, id, Platform::Windows, &root))
+    }
+    #[cfg(unix)]
+    {
+        let Some(roots) = LinuxRoots::live() else {
+            return Err(crate::Error::new(switch::NO_HOME));
+        };
+        let raws = read_linux(&roots, &mut Vec::new());
+        Ok(pick(raws, id, Platform::Linux, Path::new("/")))
+    }
 }
 
 #[cfg(test)]
