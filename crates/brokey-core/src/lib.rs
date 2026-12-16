@@ -18,6 +18,7 @@ pub mod launch;
 pub mod model;
 pub mod selfupdate;
 pub mod sources;
+pub mod startup;
 pub mod system;
 pub mod transaction;
 pub mod updates;
