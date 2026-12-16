@@ -189,6 +189,15 @@ machine, with a fixture where each rule fires and one where it must not, as
     with arguments) must also be told to run only such files. A task under
     `\Microsoft\Windows\` that starts no program passes on its
     registration alone.
+  - **Microsoft Defender's folders count as the Windows folder** (final
+    review I1, 2026-12-16): `ProgramData\Microsoft\Windows Defender\Platform`,
+    `Program Files\Windows Defender` and `Program Files\Windows Defender
+    Advanced Threat Protection`, with ProgramData and Program Files from the
+    known-folder API, never the environment. Defender's platform updates
+    move `WinDefend`, `MDCoreSvc` and `WdNisSvc` there. Only Administrator
+    can write these folders, a file there must still be verified as signed by
+    Microsoft, and the registration gate above still applies, so a user's
+    `Run` value pointing there stays the user's.
   - Malware with Administrator rights is out of scope: it can hide from
     anything.
 
@@ -220,9 +229,9 @@ does for an unavailable source.
 |---|---|---|
 | Run key and Startup folder, `HKCU` | the user | Write the `StartupApproved` value as Task Manager does: `02` or `03` followed by the 8-byte time it was switched off (zero when on), so that Task Manager and Brokey always agree |
 | Run key and Startup folder, `HKLM` | Administrator, through the helper | The same, in `HKLM` |
-| Store app | the user | Write `State` (to verify, see above) |
+| Store app | | Not yet (final review I3, 2026-12-16): locked with "Switch this in Windows Settings, under Apps, then Startup." until writing `State` has been checked by hand (see above). Still read and shown with its state; the planner and the helper both refuse it through `locked`. The writer (`set_store_task`) is kept for when it is checked |
 | Scheduled task | the user if it is the user's own, otherwise Administrator through the helper | Set `Enabled` through COM |
-| Service | Administrator, through the helper | Automatic or delayed automatic becomes Manual, never Disabled, so anything that depends on it can still start it. Turning it back on restores what it was, and the earlier `Start` and `DelayedAutostart` values are kept by Brokey for that |
+| Service | Administrator, through the helper | Automatic or delayed automatic becomes Manual, never Disabled, so anything that depends on it can still start it. Turning it back on restores what it was, and the earlier `Start` and `DelayedAutostart` values are kept by Brokey for that. A service whose `LaunchProtected` value is set (an antimalware service) is locked whoever owns it, with "Windows protects this service, so it cannot be switched.", since the service manager refuses to change it |
 | Autostart entry | the user | The user's own file: set `Hidden` in place. A system file: write a copy into `~/.config/autostart` with `Hidden=true`. Turning it back on removes `Hidden` again, and removes the copy if Brokey wrote it and nothing else in it has changed |
 | User service, the user's own | the user | `systemctl --user disable` or `enable`, as a user-session step |
 | System service or timer, yours | root, through the helper | `systemctl disable` or `enable`, under the rule below |
@@ -262,7 +271,15 @@ a login screen or sound." The list:
 - `cachyos-*`, and the distribution's own tuning services.
 
 A unit with no known owner is locked, with the sentence "Brokey cannot
-tell who installed this, so it leaves it alone." The helper checks
+tell who installed this, so it leaves it alone."
+
+A unit its package ships already linked, in a `.wants` folder under
+`/usr/lib/systemd/system` (final review I2, 2026-12-16), is shown as on and
+locked with "Its package switches it on itself, so it cannot be switched off
+here." `systemctl disable` removes only links under `/etc`, so it could not
+work, and the read-back would blame something else. It is locked even when
+an `/etc` link sits beside it, since that link's removal would leave the
+package's own in place. The helper checks
 `systemctl` steps again itself: the same function, the same list and the
 same reading of the package database, so a plan that reached it by
 another way is still refused. A test shows that it refuses every unit on

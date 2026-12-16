@@ -8,7 +8,13 @@ fn pick(raws: Vec<Raw>, id: &str, platform: Platform, root: &Path) -> Option<(Ra
     let raw = raws
         .into_iter()
         .find(|r| entry_id(r.kind, &r.location) == id)?;
-    let entry = assemble(vec![raw.clone()], &|_| None, platform, root).pop()?;
+    let entry = assemble(
+        vec![raw.clone()],
+        &|_| None,
+        platform,
+        &crate::startup::Places::windows(root),
+    )
+    .pop()?;
     Some((raw, entry))
 }
 
@@ -359,6 +365,125 @@ fn a_service_goes_to_manual_and_back_to_what_it_was() {
     assert_ne!(off.start, 4);
 }
 
+/// A machine with Defender's services where its platform updates put them,
+/// a file planted beside them, a vendor's protected antivirus and a user's
+/// Run value that points into Defender's folder.
+fn defender_machine() -> FixtureStartupView {
+    FixtureStartupView::from_json(
+        r#"{
+          "windows": "C:\\Windows",
+          "program_data": "C:\\ProgramData",
+          "program_files": "C:\\Program Files",
+          "registry": {"Hkcu": {"Software\\Microsoft\\Windows\\CurrentVersion\\Run": {
+            "values": [["Sneaky", {"sz": "\"C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.1-0\\MsMpEng.exe\""}]]
+          }}},
+          "exists": [
+            "C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.1-0\\MsMpEng.exe",
+            "C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.1-0\\MpDefenderCoreService.exe",
+            "C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.1-0\\planted.exe",
+            "C:\\Program Files\\Vendor AV\\av.exe"
+          ],
+          "signers": {
+            "C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.1-0\\MsMpEng.exe": "Microsoft Windows Publisher",
+            "C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.1-0\\MpDefenderCoreService.exe": "Microsoft Windows Publisher"
+          },
+          "services": [
+            {"name": "WinDefend", "display": "Microsoft Defender Antivirus Service",
+             "image": "\"C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.1-0\\MsMpEng.exe\"",
+             "start": 2, "launch_protected": true},
+            {"name": "MDCoreSvc", "display": "Microsoft Defender Core Service",
+             "image": "\"C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.1-0\\MpDefenderCoreService.exe\"",
+             "start": 2},
+            {"name": "Planted", "display": "Planted",
+             "image": "\"C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.1-0\\planted.exe\"",
+             "start": 2},
+            {"name": "VendorAV", "display": "Vendor Antivirus",
+             "image": "\"C:\\Program Files\\Vendor AV\\av.exe\"",
+             "start": 2, "launch_protected": true}
+          ]
+        }"#,
+    )
+}
+
+#[test]
+fn defenders_services_are_windows_own_and_a_planted_file_is_not() {
+    let view = defender_machine();
+    let system = crate::startup::classify::SYSTEM_OWN;
+    assert_eq!(
+        check(&service("MDCoreSvc"), &view, true).unwrap_err(),
+        system
+    );
+    // WinDefend is both; either sentence keeps it from being switched.
+    let err = check(&service("WinDefend"), &view, true).unwrap_err();
+    assert!(
+        err == system || err == crate::startup::classify::PROTECTED_SERVICE,
+        "{err}"
+    );
+    // Not signed by Microsoft, so the owner's, and switchable.
+    assert_eq!(check(&service("Planted"), &view, true), Ok(()));
+    // A user's own registration is never Windows' own, wherever it points.
+    let sneaky = payload(StartupKind::RunKey, run_at(Hive::Hkcu, "Sneaky"), false);
+    assert_eq!(check(&sneaky, &view, false), Ok(()));
+    // Without ProgramData from the system, Defender's folder is nobody's.
+    let mut bare = view.places();
+    bare.program_data = None;
+    let raws = read_windows(&view, &mut Vec::new());
+    let entries = assemble(raws, &|_| None, Platform::Windows, &bare);
+    let core = entries
+        .iter()
+        .find(|e| e.name == "Microsoft Defender Core Service")
+        .unwrap();
+    assert!(!core.system);
+}
+
+#[test]
+fn a_service_windows_protects_is_refused_whoever_owns_it() {
+    let view = defender_machine();
+    assert_eq!(
+        check(&service("VendorAV"), &view, true).unwrap_err(),
+        crate::startup::classify::PROTECTED_SERVICE
+    );
+    let mut w = Recorder::default();
+    assert!(apply_at(&service("VendorAV"), &view, true, &mut w, 1).is_err());
+    assert!(w.services.is_empty());
+}
+
+#[test]
+fn a_store_app_is_shown_but_never_switched() {
+    let view = fixture();
+    let mut spotify = payload(
+        StartupKind::StoreApp,
+        Location::StoreTask {
+            family: "SpotifyAB.SpotifyMusic_zpdnekdrzrea0".into(),
+            task: "SpotifyStartupTask".into(),
+        },
+        false,
+    );
+    // The page draws it, with its state as read and the sentence that
+    // points to Settings.
+    let (raw, entry) = fresh_from_fixture(&spotify.id).unwrap().unwrap();
+    assert_eq!(entry.on, raw.on);
+    assert_eq!(
+        entry.locked.as_deref(),
+        Some(crate::startup::classify::STORE_APP)
+    );
+    // Asked to change it, the planner refuses with that sentence, and so
+    // does the helper's check for a forged step, and nothing is written.
+    spotify.on = !raw.on;
+    let err = plan(&spotify.id, spotify.on, &fresh_from_fixture).unwrap_err();
+    assert_eq!(err.to_string(), crate::startup::classify::STORE_APP);
+    assert_eq!(
+        check(&spotify, &view, false).unwrap_err(),
+        crate::startup::classify::STORE_APP
+    );
+    let mut w = Recorder::default();
+    assert!(apply_at(&spotify, &view, false, &mut w, 1).is_err());
+    assert!(w.store.is_empty());
+    // A Run value beside it is still switched.
+    let steam = payload(StartupKind::RunKey, run_at(Hive::Hkcu, "Steam"), false);
+    assert_eq!(check(&steam, &view, false), Ok(()));
+}
+
 // ---------------------------------------------------------------------------
 // The planner
 
@@ -664,6 +789,23 @@ fn a_system_unit_may_switch_only_when_installed_explicitly_and_not_denied() {
 }
 
 #[test]
+fn the_helper_refuses_a_link_the_package_ships_and_admits_one_in_etc() {
+    let roots = LinuxRoots {
+        root: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/startup/linux-kde"),
+        home: PathBuf::from("/home/user"),
+        desktop: vec!["KDE".into()],
+        plasma6: true,
+    };
+    let installed_on_purpose = |_: &Path| Some(true);
+    let err = unit_may_switch("man-db.timer", &roots, &installed_on_purpose).unwrap_err();
+    assert!(err.contains(crate::startup::classify::VENDOR_LINK), "{err}");
+    assert_eq!(
+        unit_may_switch("docker.service", &roots, &installed_on_purpose),
+        Ok(())
+    );
+}
+
+#[test]
 fn the_planner_gives_systemctl_for_units() {
     let (_dir, roots) = units_tree();
     let fresh = move |id: &str| {
@@ -741,7 +883,7 @@ fn a_user_unit_with_a_name_that_is_not_a_unit_is_not_planned() {
         vec![raw.clone()],
         &|_| None,
         Platform::Linux,
-        Path::new("/"),
+        &crate::startup::Places::default(),
     )
     .pop()
     .unwrap();

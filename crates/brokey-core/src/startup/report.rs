@@ -9,7 +9,7 @@
 //! are cached by path, size and date. Nothing here writes anything but that
 //! cache, and nothing starts a program.
 
-use super::classify::{self, MASKED};
+use super::classify::{MASKED, Places};
 use super::scripts::has_script_extension;
 use super::view::{Broad, StartupView};
 use super::windows::{STORE_STATE, filetime_text, key_text};
@@ -348,7 +348,7 @@ fn judge(
     claims: &[Vec<PackageRef>],
     installed: Option<&Installed>,
     platform: Platform,
-    system_root: &Path,
+    places: &Places,
 ) -> Vec<(Raw, StartupEntry)> {
     let owners: HashMap<String, Owner> = raws
         .iter()
@@ -358,7 +358,7 @@ fn judge(
         })
         .collect();
     let owner_of = |raw: &Raw| owners.get(&entry_id(raw.kind, &raw.location)).cloned();
-    let entries = assemble(raws.clone(), &owner_of, platform, system_root);
+    let entries = assemble(raws.clone(), &owner_of, platform, places);
     let mut by_id: HashMap<String, Vec<Raw>> = HashMap::new();
     for raw in raws {
         by_id
@@ -386,16 +386,13 @@ fn report_of(pairs: Vec<(Raw, StartupEntry)>, unreadable: Vec<String>) -> Startu
 
 // ── Windows ─────────────────────────────────────────────────────────────────
 
-/// The Windows folder the view reports, or, when it will not say, a path
-/// nothing lies inside, with a sentence for the page.
-fn system_root(view: &dyn StartupView, unreadable: &mut Vec<String>) -> PathBuf {
-    match view.windows_folder() {
-        Some(root) => root,
-        None => {
-            unreadable.push(NO_WINDOWS_FOLDER.to_string());
-            PathBuf::new()
-        }
+/// The folders the view reports. When it will not say where the Windows
+/// folder is, nothing lies inside it, and the page gets a sentence.
+fn system_places(view: &dyn StartupView, unreadable: &mut Vec<String>) -> Places {
+    if view.windows_folder().is_none() {
+        unreadable.push(NO_WINDOWS_FOLDER.to_string());
     }
+    view.places()
 }
 
 fn windows_pairs(
@@ -409,7 +406,7 @@ fn windows_pairs(
     if let Some(id) = only {
         raws.retain(|r| entry_id(r.kind, &r.location) == id);
     }
-    let root = system_root(view, unreadable);
+    let root = system_places(view, unreadable);
     let claims = claims(
         store,
         &raws,
@@ -473,7 +470,7 @@ pub fn windows_entry(
     let focused = super::switch::Focused::new(view, super::kind_of(id));
     let mut raws = read_windows(&focused, &mut Vec::new());
     raws.retain(|r| entry_id(r.kind, &r.location) == id);
-    let root = system_root(view, &mut Vec::new());
+    let root = system_places(view, &mut Vec::new());
     let unowned = vec![Vec::new(); raws.len()];
     judge(raws, &unowned, None, Platform::Windows, &root)
         .into_iter()
@@ -525,7 +522,7 @@ pub fn windows_detail(
         .ok_or_else(|| Error::new(CHANGED))?;
     windows_icons(view, &mut pairs[at..=at], cache);
     let (raw, entry) = pairs.swap_remove(at);
-    let root = view.windows_folder();
+    let places = view.places();
 
     let (location, open, value) = windows_location(&raw.location);
     let mut facts = Facts::new(&raw, &location);
@@ -536,12 +533,10 @@ pub fn windows_detail(
     if let Some(program) = &raw.program {
         facts.program(&raw, &entry);
         if view.exists(program) {
-            let inside = root
-                .as_deref()
-                .is_some_and(|r| classify::inside_system_root(program, r));
+            let inside = places.signer_decides(program);
             let version = view.version_info(program).unwrap_or_default();
             let company = trimmed(version.company.clone());
-            // Outside the Windows folder no signature is verified, so none
+            // Outside the Windows folder and Defender's no signature is verified, so none
             // is claimed either way.
             let (publisher, signature) = if inside {
                 let signature = match &raw.signer {
@@ -747,7 +742,7 @@ fn linux_pairs(
         &kept_claims,
         installed.as_ref(),
         Platform::Linux,
-        Path::new("/"),
+        &Places::default(),
     )
 }
 

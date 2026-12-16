@@ -619,6 +619,7 @@ impl Reader<'_> {
                 Location::Service(service.name.clone()),
             );
             raw.on = service.start == 2;
+            raw.launch_protected = service.launch_protected;
             set_program(self.view, &mut raw, &service.image);
             fact(&mut raw, "Service name", service.name.clone(), true);
             let starts = if off_by_brokey {

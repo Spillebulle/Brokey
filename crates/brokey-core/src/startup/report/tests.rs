@@ -172,7 +172,7 @@ fn a_pacman_owned_unit_is_switchable_only_when_installed_explicitly() {
     );
     assert_eq!(
         named(&dependency, "docker").locked.as_deref(),
-        Some(classify::DEPENDENCY)
+        Some(crate::startup::classify::DEPENDENCY)
     );
 
     let unknown = report_with(Fake::new(SourceKind::Pacman).package("docker", "Docker"));
@@ -664,7 +664,10 @@ fn an_entry_read_by_id_carries_its_raw_and_its_lock() {
     );
     let (raw, entry) = linux_entry(&store, &kde(), &id).unwrap();
     assert_eq!(raw.name, "docker");
-    assert_eq!(entry.locked.as_deref(), Some(classify::DEPENDENCY));
+    assert_eq!(
+        entry.locked.as_deref(),
+        Some(crate::startup::classify::DEPENDENCY)
+    );
     assert!(linux_entry(&store, &kde(), "system_unit:system\\nothing.service").is_err());
 }
 

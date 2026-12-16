@@ -1,7 +1,7 @@
 use super::*;
 use crate::cleanup::view::Hive;
 use crate::startup::view::FixtureStartupView;
-use crate::startup::{Location, assemble};
+use crate::startup::{Location, Places, assemble};
 use crate::{Platform, Scope, StartupKind, StartupWhen};
 use std::path::{Path, PathBuf};
 
@@ -325,7 +325,12 @@ fn scripts_in_autorun_policy_winlogon_and_profiles_are_listed() {
 #[test]
 fn assembled_the_system_and_the_owner_are_told_apart() {
     let (raws, _) = read();
-    let entries = assemble(raws, &|_| None, Platform::Windows, Path::new(r"C:\Windows"));
+    let entries = assemble(
+        raws,
+        &|_| None,
+        Platform::Windows,
+        &Places::windows(Path::new(r"C:\Windows")),
+    );
     let system = |name: &str| entries.iter().find(|e| e.name == name).unwrap().system;
     assert!(system("SignIn"));
     assert!(system("Windows Event Log"));
@@ -433,7 +438,12 @@ fn live_startup_reads_this_machine() {
     let raws = read_windows(&view, &mut unreadable);
     let took = started.elapsed();
     let root = view.windows_folder().expect("the Windows folder");
-    let entries = assemble(raws.clone(), &|_| None, Platform::Windows, &root);
+    let entries = assemble(
+        raws.clone(),
+        &|_| None,
+        Platform::Windows,
+        &Places::windows(&root),
+    );
     let mut counts = std::collections::BTreeMap::new();
     for e in &entries {
         *counts.entry(format!("{:?}", e.kind)).or_insert(0) += 1;
@@ -489,7 +499,12 @@ fn the_windows_folder_is_the_systems_and_bare_modules_are_found_there() {
         panel.args,
         vec![r"C:\Windows\System32\shell32.dll,Control_RunDLL"]
     );
-    let entries = assemble(raws, &|_| None, Platform::Windows, Path::new(r"C:\Windows"));
+    let entries = assemble(
+        raws,
+        &|_| None,
+        Platform::Windows,
+        &Places::windows(Path::new(r"C:\Windows")),
+    );
     let system = |name: &str| entries.iter().find(|e| e.name == name).unwrap().system;
     assert!(system("Panel"));
     assert!(

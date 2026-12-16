@@ -6,6 +6,7 @@
 //! and its types compile on every OS; the live view is Windows only and sits
 //! in `startup/windows.rs`.
 
+use super::classify::Places;
 use crate::cleanup::view::{Hive, Listed, ViewError};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -123,6 +124,8 @@ pub struct ServiceInfo {
     pub is_driver: bool,
     /// `DependOnService`.
     pub depends_on: Vec<String>,
+    /// `LaunchProtected` is set: the service manager will not change it.
+    pub launch_protected: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -201,10 +204,11 @@ pub trait StartupView {
     fn read_text(&self, path: &Path, max_lines: usize) -> Option<String>;
     fn exists(&self, path: &Path) -> bool;
     /// The simple display name of whoever signed the file, for a file
-    /// inside the Windows folder (as `classify::inside_system_root` judges
-    /// it) whose signature verifies, embedded or through a catalogue. `None`
-    /// anywhere else: there the signer decides nothing, and an unverified
-    /// name must never be taken for Windows'.
+    /// inside the Windows folder or Defender's (as
+    /// `classify::Places::signer_decides` judges it) whose signature
+    /// verifies, embedded or through a catalogue. `None` anywhere else:
+    /// there the signer decides nothing, and an unverified name must never
+    /// be taken for Windows'.
     fn signer(&self, program: &Path) -> Option<String>;
     fn version_info(&self, program: &Path) -> Option<VersionInfo>;
     fn services(&self) -> Listed<ServiceInfo>;
@@ -218,6 +222,20 @@ pub trait StartupView {
     /// (`GetSystemWindowsDirectoryW`), never from the environment, which the
     /// user can change. Used for every judgement about Windows' own files.
     fn windows_folder(&self) -> Option<PathBuf>;
+    /// ProgramData (`FOLDERID_ProgramData`), from the system, never the
+    /// environment.
+    fn program_data(&self) -> Option<PathBuf>;
+    /// Program Files (`FOLDERID_ProgramFiles`), from the system, never the
+    /// environment.
+    fn program_files(&self) -> Option<PathBuf>;
+    /// The folders Windows' own is judged against, all from the system.
+    fn places(&self) -> Places {
+        Places {
+            windows: self.windows_folder().unwrap_or_default(),
+            program_data: self.program_data(),
+            program_files: self.program_files(),
+        }
+    }
     /// A file's size and date, for a file that is there.
     fn file_info(&self, path: &Path) -> Option<FileInfo>;
     /// At most the first `max_bytes` of a file, as text, for a preview.
@@ -295,6 +313,9 @@ struct Snapshot {
     utc_offset_minutes: i64,
     /// The Windows folder the system reports.
     windows: Option<String>,
+    /// ProgramData and Program Files as the system reports them.
+    program_data: Option<String>,
+    program_files: Option<String>,
     file_info: HashMap<String, FileInfo>,
     /// The programs running now.
     running: Vec<String>,
@@ -321,6 +342,8 @@ pub struct FixtureStartupView {
     store_tasks: Listed<StoreTask>,
     utc_offset_minutes: i64,
     windows: Option<String>,
+    program_data: Option<String>,
+    program_files: Option<String>,
     file_info: HashMap<String, FileInfo>,
     processes: Processes,
     broad: Vec<String>,
@@ -387,6 +410,8 @@ impl FixtureStartupView {
             },
             utc_offset_minutes: snap.utc_offset_minutes,
             windows: snap.windows,
+            program_data: snap.program_data,
+            program_files: snap.program_files,
             file_info: keyed(snap.file_info),
             processes: Processes {
                 paths: snap.running.iter().map(|p| norm(p)).collect(),
@@ -490,6 +515,14 @@ impl StartupView for FixtureStartupView {
 
     fn windows_folder(&self) -> Option<PathBuf> {
         self.windows.as_ref().map(PathBuf::from)
+    }
+
+    fn program_data(&self) -> Option<PathBuf> {
+        self.program_data.as_ref().map(PathBuf::from)
+    }
+
+    fn program_files(&self) -> Option<PathBuf> {
+        self.program_files.as_ref().map(PathBuf::from)
     }
 
     fn file_info(&self, path: &Path) -> Option<FileInfo> {

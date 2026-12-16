@@ -1,0 +1,6 @@
+[Unit]
+Description=Daily man-db regeneration
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/mandb --quiet

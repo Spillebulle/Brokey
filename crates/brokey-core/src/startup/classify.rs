@@ -3,7 +3,7 @@
 
 use super::{Location, Raw};
 use crate::{Scope, StartupKind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The spec's sentence for the always-refused list of Linux services.
 pub const DENY_LISTED: &str =
@@ -30,6 +30,69 @@ pub const DEPENDENCY: &str =
     "This was installed to support another package, so Brokey does not switch it.";
 pub const MASKED: &str = "Something else masked this unit. Brokey does not unmask it.";
 pub const POLICY_HOLDS: &str = "A policy holds this setting, so it cannot be changed here.";
+/// A service whose `LaunchProtected` is set: the service manager refuses to
+/// change it, even for Administrator.
+pub const PROTECTED_SERVICE: &str = "Windows protects this service, so it cannot be switched.";
+/// A Store app's startup task. Its `State` value has not yet been shown to
+/// be what Windows honours, so the switch is left to Settings until it has.
+pub const STORE_APP: &str = "Switch this in Windows Settings, under Apps, then Startup.";
+/// A unit its package ships already linked under `/usr/lib/systemd`:
+/// `systemctl disable` removes only links in `/etc`, so it cannot switch it.
+pub const VENDOR_LINK: &str =
+    "Its package switches it on itself, so it cannot be switched off here.";
+
+/// The folders that decide whether a program can be Windows' own, as the
+/// system reports them (`GetSystemWindowsDirectoryW` and the known-folder
+/// API), never from the environment, which the user can change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Places {
+    /// The Windows folder. Empty when the system would not say, and then
+    /// nothing lies inside it.
+    pub windows: PathBuf,
+    /// `FOLDERID_ProgramData`.
+    pub program_data: Option<PathBuf>,
+    /// `FOLDERID_ProgramFiles`.
+    pub program_files: Option<PathBuf>,
+}
+
+impl Places {
+    /// Only the Windows folder known.
+    pub fn windows(root: &Path) -> Places {
+        Places {
+            windows: root.to_path_buf(),
+            ..Places::default()
+        }
+    }
+
+    /// Microsoft Defender's own folders. Its platform updates move its
+    /// programs out of the Windows folder into ProgramData; every one of
+    /// these needs Administrator to write.
+    pub fn defender(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Some(data) = &self.program_data {
+            out.push(data.join("Microsoft\\Windows Defender\\Platform"));
+        }
+        if let Some(files) = &self.program_files {
+            out.push(files.join("Windows Defender"));
+            out.push(files.join("Windows Defender Advanced Threat Protection"));
+        }
+        out
+    }
+
+    /// Whether `path` lies in one of Defender's folders.
+    pub fn in_defender(&self, path: &Path) -> bool {
+        self.defender()
+            .iter()
+            .any(|folder| inside_system_root(path, folder))
+    }
+
+    /// Whether a program's signer decides anything: inside the Windows
+    /// folder or Defender's. The page and the live view both ask this, so a
+    /// signature is verified exactly where it counts.
+    pub fn signer_decides(&self, program: &Path) -> bool {
+        inside_system_root(program, &self.windows) || self.in_defender(program)
+    }
+}
 
 /// Normalise a Windows path for comparison: ASCII lower case, backslashes.
 /// Only ASCII is folded, so a byte offset in the result is one in the
@@ -245,10 +308,16 @@ fn host_arguments_are_windows(program: &Path, args: &[String], root: &Path) -> b
 }
 
 /// Whether a program and its arguments are Windows' own files: inside the
-/// Windows folder proper, verified as signed by Microsoft, and, for a host,
-/// told to run only Windows' own files too.
-fn program_is_windows(program: &Path, args: &[String], signer: Option<&str>, root: &Path) -> bool {
-    if !in_windows_proper(program, root) {
+/// Windows folder proper or Defender's folders, verified as signed by
+/// Microsoft, and, for a host, told to run only Windows' own files too.
+fn program_is_windows(
+    program: &Path,
+    args: &[String],
+    signer: Option<&str>,
+    places: &Places,
+) -> bool {
+    let root = places.windows.as_path();
+    if !in_windows_proper(program, root) && !places.in_defender(program) {
         return false;
     }
     let signed = signer.is_some_and(|signer| {
@@ -281,9 +350,12 @@ fn program_is_windows(program: &Path, args: &[String], signer: Option<&str>, roo
 /// (an interpreter, `rundll32`, `regsvr32`, `msiexec`, `conhost`, `explorer`
 /// with arguments), is told to run only Windows' own files. A task under
 /// `\Microsoft\Windows\` that starts no program (a COM handler) passes on
-/// its registration alone. Microsoft's applications outside the Windows
-/// folder (OneDrive, Edge's updater, Office) are the owner's.
-pub fn windows_own(raw: &Raw, system_root: &Path) -> bool {
+/// its registration alone. Microsoft Defender's folders (see
+/// [`Places::defender`]) count as the Windows folder proper, since Defender's
+/// platform updates move its services there and only Administrator can write
+/// them. Microsoft's other applications outside the Windows folder
+/// (OneDrive, Edge's updater, Office) are the owner's.
+pub fn windows_own(raw: &Raw, places: &Places) -> bool {
     if raw.scope != Scope::Machine {
         return false;
     }
@@ -296,11 +368,11 @@ pub fn windows_own(raw: &Raw, system_root: &Path) -> bool {
     let Some(program) = &raw.program else {
         return windows_task && raw.also.is_empty();
     };
-    program_is_windows(program, &raw.args, raw.signer.as_deref(), system_root)
+    program_is_windows(program, &raw.args, raw.signer.as_deref(), places)
         && raw
             .also
             .iter()
-            .all(|a| program_is_windows(&a.program, &a.args, a.signer.as_deref(), system_root))
+            .all(|a| program_is_windows(&a.program, &a.args, a.signer.as_deref(), places))
 }
 
 /// The system's own on Linux: what the distribution's presets enable, the
@@ -396,11 +468,24 @@ pub fn locked(raw: &Raw, system: bool) -> Option<String> {
     {
         return Some(DENY_LISTED.to_string());
     }
+    // A link the package ships stays whatever `systemctl disable` does, so
+    // even an `/etc` link beside it would leave the unit on.
+    if matches!(raw.kind, StartupKind::SystemUnit | StartupKind::Timer)
+        && raw.linux.as_ref().is_some_and(|l| l.vendor_link)
+    {
+        return Some(VENDOR_LINK.to_string());
+    }
+    if raw.kind == StartupKind::Service && raw.launch_protected {
+        return Some(PROTECTED_SERVICE.to_string());
+    }
     if system {
         return Some(SYSTEM_OWN.to_string());
     }
     if raw.policy_locked {
         return Some(POLICY_HOLDS.to_string());
+    }
+    if raw.kind == StartupKind::StoreApp {
+        return Some(STORE_APP.to_string());
     }
     if matches!(raw.kind, StartupKind::SystemUnit | StartupKind::Timer) {
         return match raw.linux.as_ref().and_then(|l| l.explicit) {
@@ -422,6 +507,99 @@ mod tests {
 
     const ROOT: &str = "C:\\Windows";
 
+    fn places() -> Places {
+        Places {
+            windows: PathBuf::from(ROOT),
+            program_data: Some(PathBuf::from("C:\\ProgramData")),
+            program_files: Some(PathBuf::from("C:\\Program Files")),
+        }
+    }
+
+    const MSMPENG: &str =
+        "C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.26110.10-0\\MsMpEng.exe";
+
+    #[test]
+    fn defenders_signed_programs_are_windows_own() {
+        let ms = Some("CN=Microsoft Windows Publisher, O=Microsoft Corporation");
+        assert!(own(MSMPENG, ms));
+        assert!(own(
+            "C:\\Program Files\\Windows Defender Advanced Threat Protection\\MsSense.exe",
+            ms
+        ));
+        // Unsigned, or signed by someone else, in the same folder.
+        assert!(!own(MSMPENG, None));
+        assert!(!own(MSMPENG, Some("CN=Contoso")));
+        // Elsewhere in ProgramData, or a look-alike folder beside it.
+        assert!(!own("C:\\ProgramData\\Microsoft\\Other\\MsMpEng.exe", ms));
+        assert!(!own(
+            "C:\\ProgramData\\Microsoft\\Windows Defender\\PlatformX\\MsMpEng.exe",
+            ms
+        ));
+        // ProgramData is the one the system reports, not a guess.
+        let mut moved = places();
+        moved.program_data = Some(PathBuf::from("D:\\Data"));
+        assert!(!windows_own(&win(MSMPENG, ms), &moved));
+        let unknown = Places::windows(Path::new(ROOT));
+        assert!(!windows_own(&win(MSMPENG, ms), &unknown));
+        assert!(places().signer_decides(Path::new(MSMPENG)));
+        assert!(!unknown.signer_decides(Path::new(MSMPENG)));
+    }
+
+    #[test]
+    fn a_user_registration_pointing_into_defender_is_yours() {
+        let mut r = run_entry(Hive::Hkcu);
+        r.program = Some(PathBuf::from(MSMPENG));
+        r.command = MSMPENG.to_string();
+        r.signer = Some("Microsoft Windows".into());
+        assert!(!windows_own(&r, &places()));
+        r.scope = Scope::Machine;
+        r.location = Location::Registry {
+            hive: Hive::Hklm,
+            key: "Software\\Microsoft\\Windows\\CurrentVersion\\Run".into(),
+            value: "SecurityHealth".into(),
+        };
+        assert!(windows_own(&r, &places()));
+    }
+
+    #[test]
+    fn a_launch_protected_service_is_locked_whoever_owns_it() {
+        let mut r = win("C:\\Program Files\\Vendor AV\\av.exe", None);
+        assert!(!windows_own(&r, &places()));
+        assert_eq!(locked(&r, false), None);
+        r.launch_protected = true;
+        assert_eq!(locked(&r, false).as_deref(), Some(PROTECTED_SERVICE));
+        // Only a service carries it.
+        let mut run = kind_raw(StartupKind::RunKey);
+        run.launch_protected = true;
+        assert_eq!(locked(&run, false), None);
+    }
+
+    #[test]
+    fn a_store_app_is_locked_and_points_to_settings() {
+        let r = kind_raw(StartupKind::StoreApp);
+        assert_eq!(locked(&r, false).as_deref(), Some(STORE_APP));
+        assert_eq!(locked(&kind_raw(StartupKind::RunKey), false), None);
+    }
+
+    #[test]
+    fn a_unit_its_package_links_is_locked_and_one_linked_in_etc_is_not() {
+        let facts = |vendor_link| LinuxFacts {
+            explicit: Some(true),
+            vendor_link,
+            ..Default::default()
+        };
+        for kind in [StartupKind::SystemUnit, StartupKind::Timer] {
+            assert_eq!(
+                locked(&unit(kind, "man-db.timer", facts(true)), false).as_deref(),
+                Some(VENDOR_LINK)
+            );
+            assert_eq!(
+                locked(&unit(kind, "man-db.timer", facts(false)), false),
+                None
+            );
+        }
+    }
+
     fn win(program: &str, signer: Option<&str>) -> Raw {
         let mut r = Raw::new(
             StartupKind::Service,
@@ -437,7 +615,7 @@ mod tests {
     }
 
     fn own(program: &str, signer: Option<&str>) -> bool {
-        windows_own(&win(program, signer), Path::new(ROOT))
+        windows_own(&win(program, signer), &places())
     }
 
     #[test]
@@ -455,7 +633,7 @@ mod tests {
     fn own_with(program: &str, args: &[&str]) -> bool {
         let mut r = win(program, Some("Microsoft Windows"));
         r.args = args.iter().map(|a| a.to_string()).collect();
-        windows_own(&r, Path::new(ROOT))
+        windows_own(&r, &places())
     }
 
     #[test]
@@ -567,13 +745,10 @@ mod tests {
         };
         assert!(windows_own(
             &task("\\Microsoft\\Windows\\Defender\\Scan"),
-            Path::new(ROOT)
+            &places()
         ));
-        assert!(!windows_own(
-            &task("\\Microsoft\\Teams\\Update"),
-            Path::new(ROOT)
-        ));
-        assert!(!windows_own(&task("\\Vendor\\Update"), Path::new(ROOT)));
+        assert!(!windows_own(&task("\\Microsoft\\Teams\\Update"), &places()));
+        assert!(!windows_own(&task("\\Vendor\\Update"), &places()));
     }
 
     const HEALTH: &str = "C:\\Windows\\System32\\SecurityHealthSystray.exe";
@@ -603,7 +778,7 @@ mod tests {
 
     #[test]
     fn what_the_user_can_register_is_never_windows_own() {
-        let root = Path::new(ROOT);
+        let root = &places();
         assert!(!windows_own(&run_entry(Hive::Hkcu), root));
         assert!(windows_own(&run_entry(Hive::Hklm), root));
         // A task the user owns, outside \Microsoft\Windows\, running a
@@ -645,13 +820,13 @@ mod tests {
         );
         task.program = Some(PathBuf::from(HEALTH));
         task.signer = Some("Microsoft Windows".into());
-        assert!(windows_own(&task, Path::new(ROOT)));
+        assert!(windows_own(&task, &places()));
         task.also.push(super::super::Action {
             program: PathBuf::from("C:\\Users\\x\\evil.exe"),
             args: Vec::new(),
             signer: None,
         });
-        assert!(!windows_own(&task, Path::new(ROOT)));
+        assert!(!windows_own(&task, &places()));
     }
 
     #[test]

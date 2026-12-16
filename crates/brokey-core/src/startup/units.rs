@@ -101,6 +101,9 @@ struct Cand {
     own_link: bool,
     /// A link in a folder that serves every user.
     global_link: bool,
+    /// A system unit's link under `/usr/lib/systemd/system`, which its
+    /// package ships and `systemctl disable` does not remove.
+    vendor_link: bool,
 }
 
 /// The first value of `key` in `section`, with the prefixes systemd allows
@@ -219,6 +222,8 @@ fn read_scope(fs: &Fs, user: bool, out: &mut Vec<Raw>) {
                 let cand = cands.entry(name).or_default();
                 if global {
                     cand.global_link = true;
+                } else if !user && i > 0 {
+                    cand.vendor_link = true;
                 } else {
                     cand.own_link = true;
                 }
@@ -243,7 +248,7 @@ fn read_scope(fs: &Fs, user: bool, out: &mut Vec<Raw>) {
             cand.file = find(&name);
         }
         let text = cand.file.as_deref().and_then(|p| fs.read(p));
-        let linked = cand.own_link || cand.global_link;
+        let linked = cand.own_link || cand.global_link || cand.vendor_link;
         let wanted = text
             .as_deref()
             .is_some_and(|t| wanted_by(t).iter().any(|w| targets.contains(&w.as_str())));
@@ -290,6 +295,7 @@ fn read_scope(fs: &Fs, user: bool, out: &mut Vec<Raw>) {
         raw.linux = Some(LinuxFacts {
             preset_enabled: presets.enabled(&name),
             global_user_unit: global,
+            vendor_link: cand.vendor_link,
             plasma6: fs.roots.plasma6,
             owning_file: cand.file.as_ref().map(PathBuf::from),
             held: cand.masked.then(|| MASKED.to_string()),

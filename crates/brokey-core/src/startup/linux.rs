@@ -774,6 +774,25 @@ mod tests {
     }
 
     #[test]
+    fn a_link_the_package_ships_is_on_and_locked_and_one_in_etc_is_not() {
+        let (raws, _) = read(&tree("linux-kde", "KDE", true));
+        let mut man = find(&raws, StartupKind::Timer, "man-db.timer").clone();
+        assert!(man.on);
+        assert!(man.linux.as_ref().unwrap().vendor_link);
+        // Even from a package installed on purpose, `systemctl disable`
+        // cannot remove the package's own link.
+        man.linux.as_mut().unwrap().explicit = Some(true);
+        assert_eq!(
+            locked(&man, linux_system_own(&man)).as_deref(),
+            Some(crate::startup::classify::VENDOR_LINK)
+        );
+        let mut docker = find(&raws, StartupKind::SystemUnit, "docker").clone();
+        assert!(!docker.linux.as_ref().unwrap().vendor_link);
+        docker.linux.as_mut().unwrap().explicit = Some(true);
+        assert_eq!(locked(&docker, linux_system_own(&docker)), None);
+    }
+
+    #[test]
     fn a_unit_with_no_link_is_listed_as_off() {
         let (raws, _) = read(&tree("linux-kde", "KDE", true));
         let sshd = find(&raws, StartupKind::SystemUnit, "sshd");

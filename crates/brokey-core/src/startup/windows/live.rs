@@ -959,13 +959,11 @@ impl StartupView for LiveStartupView {
         if let Some(known) = self.signers.borrow().get(program) {
             return known.clone();
         }
-        // Only inside the Windows folder does a signer decide whose an entry
-        // is, and nothing shows it elsewhere yet. Verifying costs up to half
-        // a second for a large program, so it is done only where it counts,
-        // judged by the same test `windows_own` uses.
-        let found = if let Some(root) = self.windows_folder()
-            && crate::startup::classify::inside_system_root(program, &root)
-        {
+        // Only inside the Windows folder and Defender's does a signer decide
+        // whose an entry is, and nothing shows it elsewhere yet. Verifying
+        // costs up to half a second for a large program, so it is done only
+        // where it counts, judged by the same places `windows_own` uses.
+        let found = if self.places().signer_decides(program) {
             sign::verified(program)
         } else {
             None
@@ -1039,6 +1037,7 @@ impl StartupView for LiveStartupView {
                     .filter(|a| !a.trim().is_empty()),
                 is_driver,
                 depends_on: key.get_multi_string("DependOnService").unwrap_or_default(),
+                launch_protected: key.get_u32("LaunchProtected").unwrap_or(0) != 0,
                 name,
             });
         }
@@ -1059,6 +1058,14 @@ impl StartupView for LiveStartupView {
 
     fn windows_folder(&self) -> Option<PathBuf> {
         windows_folder()
+    }
+
+    fn program_data(&self) -> Option<PathBuf> {
+        known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramData)
+    }
+
+    fn program_files(&self) -> Option<PathBuf> {
+        known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles)
     }
 
     fn file_info(&self, path: &Path) -> Option<FileInfo> {

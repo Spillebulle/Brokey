@@ -286,9 +286,10 @@ fn verify(p: &SwitchPayload, view: &dyn StartupView, as_root: bool) -> Result<Ra
         return Err(refuse("its id does not match where it says it is"));
     }
     shape(p.kind, &p.location, view)?;
-    let Some(system_root) = view.windows_folder() else {
+    if view.windows_folder().is_none() {
         return Err(NO_WINDOWS_FOLDER.to_string());
-    };
+    }
+    let places = view.places();
     let raws = read_windows(&Focused::new(view, Some(p.kind)), &mut Vec::new());
     let Some(raw) = raws
         .into_iter()
@@ -304,7 +305,7 @@ fn verify(p: &SwitchPayload, view: &dyn StartupView, as_root: bool) -> Result<Ra
     if !root && as_root {
         return Err(refuse("it is yours and is only ever switched as you"));
     }
-    let system = windows_own(&raw, &system_root);
+    let system = windows_own(&raw, &places);
     if let Some(why) = locked(&raw, system) {
         return Err(why);
     }
@@ -586,6 +587,12 @@ impl StartupView for Focused<'_> {
     }
     fn windows_folder(&self) -> Option<PathBuf> {
         self.inner.windows_folder()
+    }
+    fn program_data(&self) -> Option<PathBuf> {
+        self.inner.program_data()
+    }
+    fn program_files(&self) -> Option<PathBuf> {
+        self.inner.program_files()
     }
     fn file_info(&self, path: &Path) -> Option<FileInfo> {
         self.inner.file_info(path)

@@ -24,7 +24,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub use classify::{linux_system_own, locked, windows_own};
+pub use classify::{Places, linux_system_own, locked, windows_own};
 pub use desktop::{hidden_override, is_brokey_override, set_hidden};
 pub use linux::{LinuxRoots, read_linux};
 pub use scripts::{preview, script_of};
@@ -48,6 +48,10 @@ pub struct LinuxFacts {
     pub plasma6: bool,
     /// The file that owns the entry, when it is not the one in `location`.
     pub owning_file: Option<PathBuf>,
+    /// A system unit linked in a `.wants` folder under `/usr/lib/systemd`:
+    /// its package ships it on, and `systemctl disable` removes only links
+    /// under `/etc`, so it cannot be switched off.
+    pub vendor_link: bool,
     /// Whether the package that owns the unit was installed explicitly.
     /// `None` when the package manager could not say.
     pub explicit: Option<bool>,
@@ -113,6 +117,9 @@ pub struct Raw {
     /// A policy holds this entry (a Store app disabled by policy): locked
     /// whoever the owner is.
     pub policy_locked: bool,
+    /// A service Windows protects against change (`LaunchProtected` is set):
+    /// locked whoever the owner is.
+    pub launch_protected: bool,
     /// Further programs the entry runs: a scheduled task's other actions.
     pub also: Vec<Action>,
 }
@@ -151,6 +158,7 @@ impl Raw {
             linux: None,
             facts: Vec::new(),
             policy_locked: false,
+            launch_protected: false,
             also: Vec::new(),
         }
     }
@@ -253,14 +261,14 @@ pub type Owners<'a> = &'a dyn Fn(&Raw) -> Option<(StartupOwner, Option<Picture>)
 
 /// Judge every raw entry and sort them by name, case-insensitively.
 /// `owners` finds the installed application and icon for an entry. On
-/// Windows "the system's own" is judged against `system_root`.
+/// Windows "the system's own" is judged against `places`.
 pub fn assemble(
     raws: Vec<Raw>,
     owners: Owners,
     platform: Platform,
-    system_root: &Path,
+    places: &Places,
 ) -> Vec<StartupEntry> {
-    let root = system_root;
+    let root = places;
     let mut entries: Vec<StartupEntry> = raws
         .iter()
         .map(|raw| {
@@ -310,6 +318,10 @@ pub fn kind_of(id: &str) -> Option<StartupKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn win_root(root: &str) -> Places {
+        Places::windows(Path::new(root))
+    }
 
     fn run_value(hive: Hive, value: &str) -> Location {
         Location::Registry {
@@ -373,7 +385,7 @@ mod tests {
     #[test]
     fn assemble_sorts_by_name_without_regard_to_case() {
         let raws = vec![raw("zoom"), raw("Alpha"), raw("beta")];
-        let entries = assemble(raws, &|_| None, Platform::Windows, Path::new("C:\\Windows"));
+        let entries = assemble(raws, &|_| None, Platform::Windows, &win_root("C:\\Windows"));
         let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["Alpha", "beta", "zoom"]);
     }
@@ -406,7 +418,7 @@ mod tests {
             vec![task, ps],
             &owners,
             Platform::Windows,
-            Path::new("C:\\Windows"),
+            &win_root("C:\\Windows"),
         );
         assert!(entries[0].system);
         assert!(entries[0].locked.is_some());
@@ -431,14 +443,14 @@ mod tests {
             vec![svc.clone()],
             &|_| None,
             Platform::Windows,
-            Path::new("D:\\Win"),
+            &win_root("D:\\Win"),
         );
         assert!(on_d[0].system);
         let on_c = assemble(
             vec![svc],
             &|_| None,
             Platform::Windows,
-            Path::new("C:\\Windows"),
+            &win_root("C:\\Windows"),
         );
         assert!(!on_c[0].system);
     }

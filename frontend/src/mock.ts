@@ -1690,6 +1690,7 @@ const UNKNOWN_OWNER = "Brokey cannot tell who installed this, so it leaves it al
 const HAND_WRITTEN = "You or an administrator wrote this by hand, so Brokey does not change it. Open the file to change it yourself.";
 const HAND_WRITTEN_KEY = "You or an administrator wrote this by hand, so Brokey does not change it. Copy the key to change it yourself.";
 const MISSING = "The program is no longer there.";
+const STORE_APP = "Switch this in Windows Settings, under Apps, then Startup.";
 
 /** The installed edition of a mock application: the owner and its icon. */
 function ownedBy(key: string): Pick<StartupEntry, "owner" | "icon"> {
@@ -1757,7 +1758,7 @@ function windowsStartup(): MockStartup[] {
       preview: null,
     },
     {
-      entry: entry({ id: "w:store:Obsidian", name: "Obsidian", command: "Obsidian.exe --startup", kind: "store_app", when: "sign_in", publisher: "Dynalist Inc.", ...ownedBy("md.obsidian.Obsidian") }),
+      entry: entry({ id: "w:store:Obsidian", name: "Obsidian", command: "Obsidian.exe --startup", kind: "store_app", when: "sign_in", locked: STORE_APP, publisher: "Dynalist Inc.", ...ownedBy("md.obsidian.Obsidian") }),
       facts: [fact("Package", "Dynalist.Obsidian_1.13.7.0_x64__8wekyb3d8bbwe", true), fact("Startup task", "ObsidianStartupTask")],
       location: "HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\SystemAppData\\Dynalist.Obsidian_8wekyb3d8bbwe\\ObsidianStartupTask",
       open: null,
