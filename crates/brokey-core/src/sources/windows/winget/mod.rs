@@ -948,6 +948,33 @@ impl Source for Winget {
         }
     }
 
+    /// A path in the install folder of an uninstall entry the catalogue
+    /// joins to a package, through the same join the Installed page uses.
+    /// Read from the catalogue already on disk; never downloads one.
+    fn owners_of(&self, paths: &[std::path::PathBuf]) -> Vec<(std::path::PathBuf, String)> {
+        #[cfg(windows)]
+        {
+            use crate::startup::report::{arp_folders, broad_folders, owned_by_folders};
+            if paths.is_empty() {
+                return Vec::new();
+            }
+            let path = index::cached_path(&self.client.download_dir());
+            let Ok(db) = index::open(&path) else {
+                return Vec::new();
+            };
+            let Ok(joined) = joined(&db) else {
+                return Vec::new();
+            };
+            let folders = arp_folders(joined.iter().map(|(id, e)| (e, id.clone())));
+            owned_by_folders(paths, &folders, &broad_folders())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = paths;
+            Vec::new()
+        }
+    }
+
     fn plan(&self, op: &crate::model::Op) -> Result<Vec<Step>> {
         // Resolved once, here, where the environment is the user's own. The
         // elevated helper is handed the result and searches nothing.

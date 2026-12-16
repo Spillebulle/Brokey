@@ -51,6 +51,15 @@ pub struct VersionInfo {
     pub version: Option<String>,
 }
 
+/// A file's size and when it last changed.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct FileInfo {
+    pub size: u64,
+    /// Unix seconds, UTC.
+    pub modified: Option<i64>,
+}
+
 /// One key under `HKLM\SYSTEM\CurrentControlSet\Services`.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default)]
@@ -169,6 +178,13 @@ pub trait StartupView {
     /// (`GetSystemWindowsDirectoryW`), never from the environment, which the
     /// user can change. Used for every judgement about Windows' own files.
     fn windows_folder(&self) -> Option<PathBuf>;
+    /// A file's size and date, for a file that is there.
+    fn file_info(&self, path: &Path) -> Option<FileInfo>;
+    /// At most the first `max_bytes` of a file, as text, for a preview.
+    fn read_head(&self, path: &Path, max_bytes: usize) -> Option<String>;
+    /// Whether a process is running this program now, judged from the
+    /// processes this user may ask about. `None` when that cannot be read.
+    fn running(&self, program: &Path) -> Option<bool>;
 }
 
 /// A value in a snapshot. Binary is written as hex, so a `StartupApproved`
@@ -236,6 +252,9 @@ struct Snapshot {
     utc_offset_minutes: i64,
     /// The Windows folder the system reports.
     windows: Option<String>,
+    file_info: HashMap<String, FileInfo>,
+    /// The programs running now.
+    running: Vec<String>,
 }
 
 /// A Windows machine described in JSON, for tests.
@@ -255,6 +274,8 @@ pub struct FixtureStartupView {
     store_tasks: Listed<StoreTask>,
     utc_offset_minutes: i64,
     windows: Option<String>,
+    file_info: HashMap<String, FileInfo>,
+    running: HashSet<String>,
 }
 
 /// Windows paths and keys compare without regard to case or to which slash.
@@ -318,6 +339,8 @@ impl FixtureStartupView {
             },
             utc_offset_minutes: snap.utc_offset_minutes,
             windows: snap.windows,
+            file_info: keyed(snap.file_info),
+            running: snap.running.iter().map(|p| norm(p)).collect(),
         }
     }
 
@@ -411,6 +434,23 @@ impl StartupView for FixtureStartupView {
 
     fn windows_folder(&self) -> Option<PathBuf> {
         self.windows.as_ref().map(PathBuf::from)
+    }
+
+    fn file_info(&self, path: &Path) -> Option<FileInfo> {
+        self.file_info.get(&norm_path(path)).copied()
+    }
+
+    fn read_head(&self, path: &Path, max_bytes: usize) -> Option<String> {
+        let text = self.files.get(&norm_path(path))?;
+        let mut end = max_bytes.min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        Some(text[..end].to_string())
+    }
+
+    fn running(&self, program: &Path) -> Option<bool> {
+        Some(self.running.contains(&norm_path(program)))
     }
 
     fn to_local(&self, utc_filetime: u64) -> Option<u64> {

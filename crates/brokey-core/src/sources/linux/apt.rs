@@ -501,6 +501,26 @@ impl Source for Apt {
         })
     }
 
+    /// The `info/*.list` file that names each path, beside `status`.
+    fn owners_of(&self, paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+        match self.status_path.parent() {
+            Some(dir) => list_owners(&dir.join("info"), paths),
+            None => Vec::new(),
+        }
+    }
+
+    /// apt marks what it pulled in as `Auto-Installed: 1` in
+    /// `extended_states`, beside `lists`; anything else was asked for.
+    fn installed_explicitly(&self, id: &str) -> Option<bool> {
+        let path = self.lists_dir.parent()?.join("extended_states");
+        match std::fs::read_to_string(path) {
+            Ok(text) => Some(!auto_installed(&text, id)),
+            // No file at all: apt has marked nothing as automatic.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(true),
+            Err(_) => None,
+        }
+    }
+
     /// dpkg records a package's files in `info/<name>.list`, or
     /// `info/<name>:<arch>.list` for a multi-arch package, beside `status`.
     fn launcher(&self, id: &str) -> Option<crate::launch::Launch> {
@@ -939,6 +959,52 @@ impl ListName {
     }
 }
 
+/// Which package's `info/<name>.list` (or `<name>:<arch>.list`) names each
+/// of `paths`, in one pass that stops once every path is found.
+pub fn list_owners(info: &Path, paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    let mut wanted: HashMap<String, &PathBuf> = paths
+        .iter()
+        .map(|p| (p.to_string_lossy().into_owned(), p))
+        .collect();
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(info) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        if wanted.is_empty() {
+            break;
+        }
+        let file = entry.file_name().to_string_lossy().into_owned();
+        let Some(stem) = file.strip_suffix(".list") else {
+            continue;
+        };
+        let name = stem.split(':').next().unwrap_or(stem).to_string();
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        for line in text.lines() {
+            if let Some(path) = wanted.remove(line.trim_end()) {
+                out.push((path.clone(), name.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Whether `extended_states` marks the package `id` as pulled in by
+/// another, `Auto-Installed: 1`, for any of its architectures.
+pub fn auto_installed(extended_states: &str, id: &str) -> bool {
+    extended_states.split("\n\n").any(|stanza| {
+        let field = |key: &str| {
+            stanza.lines().find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.trim().eq_ignore_ascii_case(key).then(|| v.trim())
+            })
+        };
+        field("Package") == Some(id) && field("Auto-Installed") == Some("1")
+    })
+}
+
 /// Debian's name for a Rust target architecture. Only the two the store
 /// targets matter; the rest pass through so a mismatch is visible rather
 /// than silently "amd64".
@@ -1312,6 +1378,54 @@ fn verrevcmp(a: &str, b: &str) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owners_come_from_the_list_files_and_auto_installed_from_extended_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = dir.path();
+        std::fs::write(
+            info.join("docker.io.list"),
+            "/.\n/lib/systemd/system/docker.service\n/usr/bin/dockerd\n",
+        )
+        .unwrap();
+        std::fs::write(
+            info.join("libc6:amd64.list"),
+            "/etc/ld.so.conf.d/x86_64-linux-gnu.conf\n",
+        )
+        .unwrap();
+        std::fs::write(
+            info.join("docker.io.md5sums"),
+            "/lib/systemd/system/docker.service\n",
+        )
+        .unwrap();
+        let p = |s: &str| PathBuf::from(s);
+        let mut owned = list_owners(
+            info,
+            &[
+                p("/lib/systemd/system/docker.service"),
+                p("/etc/ld.so.conf.d/x86_64-linux-gnu.conf"),
+                p("/usr/bin/nothing"),
+            ],
+        );
+        owned.sort();
+        assert_eq!(
+            owned,
+            [
+                (
+                    p("/etc/ld.so.conf.d/x86_64-linux-gnu.conf"),
+                    "libc6".to_string()
+                ),
+                (
+                    p("/lib/systemd/system/docker.service"),
+                    "docker.io".to_string()
+                ),
+            ]
+        );
+        let states = "Package: containerd\nArchitecture: amd64\nAuto-Installed: 1\n\nPackage: docker.io\nArchitecture: amd64\nAuto-Installed: 0\n";
+        assert!(auto_installed(states, "containerd"));
+        assert!(!auto_installed(states, "docker.io"));
+        assert!(!auto_installed(states, "steam"));
+    }
 
     fn cmp(a: &str, b: &str) -> i8 {
         match dpkg_compare(a, b) {

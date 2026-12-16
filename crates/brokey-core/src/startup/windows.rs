@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 mod live;
 #[cfg(windows)]
-pub use live::LiveStartupView;
+pub use live::{LiveStartupView, program_files, windows_folder};
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_ONCE: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
@@ -100,7 +100,7 @@ fn hive_name(hive: Hive) -> &'static str {
 }
 
 /// The full name of a key, as Registry Editor's address bar shows it.
-fn key_text(hive: Hive, key: &str) -> String {
+pub(super) fn key_text(hive: Hive, key: &str) -> String {
     let key = match hive {
         Hive::Hklm32 => match key.split_once('\\') {
             Some((first, rest)) if first.eq_ignore_ascii_case("software") => {

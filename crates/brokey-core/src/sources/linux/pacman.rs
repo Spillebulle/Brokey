@@ -1061,6 +1061,17 @@ impl Source for Pacman {
             .map(|_| ())
     }
 
+    /// Every installed package's `files`, repository and foreign alike: the
+    /// page looks a foreign one up in the AUR's list.
+    fn owners_of(&self, paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+        super::alpmdb::owners(&self.paths.local_dir, paths)
+    }
+
+    /// No `%REASON%` in the package's `desc`, or a reason of 0.
+    fn installed_explicitly(&self, id: &str) -> Option<bool> {
+        super::alpmdb::installed_explicitly(&self.paths.local_dir, id)
+    }
+
     /// An install or an update is `pacman -Syu --needed <name>`: the
     /// databases pacman acts on are refreshed and the whole system brought
     /// up to date in the one transaction, which is what pamac does and the
@@ -1163,6 +1174,14 @@ impl Source for Arc<Pacman> {
 
     fn launcher(&self, id: &str) -> Option<crate::launch::Launch> {
         Source::launcher(self.as_ref(), id)
+    }
+
+    fn owners_of(&self, paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+        Source::owners_of(self.as_ref(), paths)
+    }
+
+    fn installed_explicitly(&self, id: &str) -> Option<bool> {
+        Source::installed_explicitly(self.as_ref(), id)
     }
 
     fn plan(&self, op: &Op) -> Result<Vec<Step>> {

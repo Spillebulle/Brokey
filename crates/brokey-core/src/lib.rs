@@ -203,6 +203,21 @@ pub trait Source: Send + Sync {
     fn launcher_notice(&self) -> Option<String> {
         None
     }
+
+    /// Which of these files belong to a package this source installed: the
+    /// path as asked, with the package's id. On Windows a path belongs to
+    /// the package whose install folder holds it, the longest folder
+    /// winning; on Linux to the package whose file list names it. A path
+    /// no package claims is left out. Reads the disk, never changes it.
+    fn owners_of(&self, _paths: &[std::path::PathBuf]) -> Vec<(std::path::PathBuf, String)> {
+        Vec::new()
+    }
+
+    /// Whether the package `id` was installed by the user rather than
+    /// pulled in as a dependency. `None` when this source cannot say.
+    fn installed_explicitly(&self, _id: &str) -> Option<bool> {
+        None
+    }
 }
 
 /// What setting a source up takes. See [`Source::setup`].
@@ -402,6 +417,24 @@ impl Store {
     /// runner that fills them.
     pub fn plan_with(&self, ops: &[Op], scans: &cleanup::internal::Scans) -> Result<Plan> {
         transaction::plan::build_with(self, ops, scans)
+    }
+
+    /// Everything that starts with the machine or the sign-in, with its
+    /// owner and icon. The system's own entries are left out unless
+    /// `show_system`; what could not be read is counted either way.
+    pub fn startup(&self, show_system: bool) -> StartupReport {
+        startup::report::live_report(self, show_system)
+    }
+
+    /// One entry with everything Brokey can read about it, read afresh.
+    pub fn startup_detail(&self, id: &str) -> Result<StartupDetail> {
+        startup::report::live_detail(self, id)
+    }
+
+    /// One entry read afresh by its id, for the planner: what it is as
+    /// registered, and as the page would draw it.
+    pub fn startup_entry(&self, id: &str) -> Result<(startup::Raw, StartupEntry)> {
+        startup::report::live_entry(self, id)
     }
 }
 

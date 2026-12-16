@@ -6,7 +6,7 @@
 //! Nothing here starts a program.
 
 use super::super::view::{
-    RegValue, ServiceInfo, StartupFolder, StartupView, StoreTask, TaskInfo, VersionInfo,
+    FileInfo, RegValue, ServiceInfo, StartupFolder, StartupView, StoreTask, TaskInfo, VersionInfo,
 };
 use super::{manifest_startup_tasks, split_args};
 use crate::cleanup::view::{Hive, Listed, ViewError};
@@ -31,6 +31,8 @@ fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
 pub struct LiveStartupView {
     signers: RefCell<HashMap<PathBuf, Option<String>>>,
     versions: RefCell<HashMap<PathBuf, Option<VersionInfo>>>,
+    /// The image path of every process this user may ask, taken once.
+    processes: RefCell<Option<Option<HashSet<String>>>>,
 }
 
 impl Default for LiveStartupView {
@@ -44,7 +46,86 @@ impl LiveStartupView {
         LiveStartupView {
             signers: RefCell::new(HashMap::new()),
             versions: RefCell::new(HashMap::new()),
+            processes: RefCell::new(None),
         }
+    }
+}
+
+/// The Windows folder as the system reports it (`GetSystemWindowsDirectoryW`),
+/// never from the environment, which the user can change.
+pub fn windows_folder() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let mut buf = vec![0u16; 520];
+    // SAFETY: the buffer and its length go together; the call writes at
+    // most that many units and returns how many it wrote.
+    let len = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
+    (len > 0 && (len as usize) < buf.len())
+        .then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize])))
+}
+
+/// `Program Files` and, on a 64-bit machine, `Program Files (x86)`, as the
+/// shell reports them.
+pub fn program_files() -> Vec<PathBuf> {
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86};
+    [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86]
+        .into_iter()
+        .filter_map(known_folder)
+        .collect()
+}
+
+/// A path as the process list compares it: lower case, backslashes.
+fn image_key(path: &str) -> String {
+    path.replace('/', "\\").to_lowercase()
+}
+
+/// The image path of every process whose path this user may read, through
+/// a Toolhelp snapshot and `QueryFullProcessImageNameW`. A process that
+/// will not say is left out, so it never counts as running.
+fn process_images() -> Option<HashSet<String>> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    // SAFETY: every handle opened here is closed on the path that opened it,
+    // and the buffers' lengths go with them into each call.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut out = HashSet::new();
+        let mut more = Process32FirstW(snap, &mut entry) != 0;
+        while more {
+            let pid = entry.th32ProcessID;
+            if pid != 0 {
+                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                if !process.is_null() {
+                    let mut buf = [0u16; 1024];
+                    let mut len = buf.len() as u32;
+                    if QueryFullProcessImageNameW(
+                        process,
+                        PROCESS_NAME_WIN32,
+                        buf.as_mut_ptr(),
+                        &mut len,
+                    ) != 0
+                    {
+                        out.insert(image_key(&String::from_utf16_lossy(&buf[..len as usize])));
+                    }
+                    CloseHandle(process);
+                }
+            }
+            more = Process32NextW(snap, &mut entry) != 0;
+        }
+        CloseHandle(snap);
+        Some(out)
     }
 }
 
@@ -947,14 +1028,42 @@ impl StartupView for LiveStartupView {
     }
 
     fn windows_folder(&self) -> Option<PathBuf> {
-        use std::os::windows::ffi::OsStringExt;
-        use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
-        let mut buf = vec![0u16; 520];
-        // SAFETY: the buffer and its length go together; the call writes at
-        // most that many units and returns how many it wrote.
-        let len = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
-        (len > 0 && (len as usize) < buf.len())
-            .then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize])))
+        windows_folder()
+    }
+
+    fn file_info(&self, path: &Path) -> Option<FileInfo> {
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_secs()).ok());
+        Some(FileInfo {
+            size: meta.len(),
+            modified,
+        })
+    }
+
+    fn read_head(&self, path: &Path, max_bytes: usize) -> Option<String> {
+        use std::io::Read;
+        let file = std::fs::File::open(path).ok()?;
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(max_bytes as u64).read_to_end(&mut bytes).ok()?;
+        Some(decode(&bytes))
+    }
+
+    fn running(&self, program: &Path) -> Option<bool> {
+        let mut cached = self.processes.borrow_mut();
+        let images = cached.get_or_insert_with(process_images);
+        images
+            .as_ref()
+            .map(|set| set.contains(&image_key(&program.to_string_lossy())))
     }
 
     /// Through the time zone's rules for that date, so a summer date gets

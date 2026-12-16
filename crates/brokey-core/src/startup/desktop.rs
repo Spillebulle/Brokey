@@ -217,6 +217,7 @@ pub(super) fn read_autostart(fs: &Fs, out: &mut Vec<Raw>) {
             desktop_component: system.as_ref().is_some_and(Desktop::is_component),
             plasma6: fs.roots.plasma6,
             owning_file: system.is_some().then(|| PathBuf::from(&system_path)),
+            icon: pick("Icon").map(str::to_string),
             ..Default::default()
         });
         if let Some(comment) = entry.get("Comment") {
