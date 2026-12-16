@@ -282,6 +282,13 @@ fn serve(reader: impl BufRead + Send + 'static, mut writer: impl Write) -> i32 {
                     Ok(line) if line.trim() == "cancel" => cancel.store(true, Ordering::SeqCst),
                     Ok(line) if line.trim().is_empty() => {}
                     Ok(line) => {
+                        // A new plan starts uncancelled. The runner writes
+                        // a cancel only before the plan's own end, so one
+                        // that arrives after a plan already finished is
+                        // stale and must not stop the next plan the helper
+                        // is kept running for. Cleared here, on the reading
+                        // thread, so it follows the order of the input.
+                        cancel.store(false, Ordering::SeqCst);
                         if tx.send(Ok(line)).is_err() {
                             break;
                         }

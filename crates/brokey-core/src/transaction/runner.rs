@@ -6,7 +6,18 @@
 //! [`Transcript`] so a failure says why and a finished plan says what the
 //! user should know.
 //!
-//! **One helper per plan, and so one password.** The helper is started at
+//! **One helper per window, and so one password.** A runner given a
+//! [`KeptHelper`] ([`Runner::with_kept_helper`]) leaves the helper running
+//! when its plan ends, and the next plan that needs it writes to the same
+//! one, so Brokey asks once and not again until it is closed (the owner,
+//! 2026-12-16: switching off ten startup entries asked ten times). Every
+//! plan is still checked against the closed list here and again in the
+//! helper; only the prompt is saved. A helper that stopped, because a plan
+//! failed or was cancelled, is reaped and the next plan starts another.
+//! When Brokey exits its end of the pipes closes and the helper reads that
+//! as "no more plans" and exits.
+//!
+//! Within one plan the helper is started at
 //! the first root step and kept until the plan ends: each later stretch of
 //! root steps is written to the same helper as another sub-plan, however
 //! long the session steps between them take. An AUR build is the case this
@@ -133,6 +144,7 @@ pub struct Runner {
     cancel: CancelToken,
     allowed: Allowed,
     queue: Option<Arc<Mutex<()>>>,
+    kept: Option<KeptHelper>,
     pacman_lock: Option<PathBuf>,
     /// Set by the page's "It has finished", for a step waiting on an
     /// uninstaller.
@@ -169,6 +181,7 @@ impl Runner {
             cancel: CancelToken::new(),
             allowed,
             queue: None,
+            kept: None,
             pacman_lock: pacman_lock_file(),
             finished: Arc::new(AtomicBool::new(false)),
             scans: Scans::default(),
@@ -215,6 +228,13 @@ impl Runner {
     /// queue: this one waits, saying so, until the plan before it ends.
     pub fn with_queue(mut self, queue: Arc<Mutex<()>>) -> Runner {
         self.queue = Some(queue);
+        self
+    }
+
+    /// Keep the helper running after the plan, in `kept`, for the next
+    /// runner holding the same one. See the module comment.
+    pub fn with_kept_helper(mut self, kept: KeptHelper) -> Runner {
+        self.kept = Some(kept);
         self
     }
 
@@ -357,11 +377,28 @@ impl Runner {
     }
 
     fn execute_inner(&self, plan: &Plan, sink: &mut dyn Sink) -> Outcome {
-        let mut session: Option<HelperSession> = None;
+        let mut local: Option<HelperSession> = None;
+        let mut guard = self.kept.as_ref().map(|kept| {
+            kept.0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        });
+        let session = match guard.as_deref_mut() {
+            Some(kept) => kept,
+            None => &mut local,
+        };
+        // A kept helper that has exited since the last plan is reaped, so
+        // this plan starts a new one instead of writing to nobody.
+        if session.as_mut().is_some_and(|s| s.has_exited())
+            && let Some(ended) = session.take()
+        {
+            ended.close();
+        }
         let mut transcript = Transcript::new();
-        let outcome = self.execute_steps(plan, sink, &mut session, &mut transcript);
-        if let Some(session) = session {
-            session.close();
+        let outcome = self.execute_steps(plan, sink, session, &mut transcript);
+        let keep = self.kept.is_some() && session.as_mut().is_some_and(|s| !s.has_exited());
+        if !keep && let Some(ended) = session.take() {
+            ended.close();
         }
         if !outcome.ok {
             return outcome;
@@ -840,6 +877,11 @@ impl Runner {
     }
 }
 
+/// A helper kept running between plans, shared by every runner given a
+/// clone of it. Empty until the first plan that needs the helper.
+#[derive(Clone, Default)]
+pub struct KeptHelper(Arc<Mutex<Option<HelperSession>>>);
+
 /// What the runner writes to its helper.
 enum ToHelper {
     /// One sub-plan, as a JSON line.
@@ -890,6 +932,19 @@ impl HelperSession {
             to_helper: Some(tx),
             writer,
             stderr_text: String::new(),
+        }
+    }
+
+    /// Whether the helper has gone: every line it wrote has been read and
+    /// its output is closed. Called only between plans, when a live helper
+    /// writes nothing, so a line read here is not one a plan is waiting for.
+    fn has_exited(&mut self) -> bool {
+        loop {
+            match self.elevated.lines.try_recv() {
+                Ok(line) => log::debug!("helper between plans: {}", line.text),
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => return true,
+            }
         }
     }
 

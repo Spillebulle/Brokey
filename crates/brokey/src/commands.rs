@@ -783,6 +783,7 @@ pub mod logic {
         // over its lock, so the second waits for the first and says so.
         let runner = Runner::new()
             .with_queue(plan_queue())
+            .with_kept_helper(kept_helper())
             .with_scans(state.scans())
             .with_finished(state.finished_flag(&id));
         state.set_cancel_token(&id, runner.cancel_token());
@@ -806,6 +807,14 @@ pub mod logic {
             emit(&event);
         }
         id
+    }
+
+    /// The one helper every plan in this process shares once it has been
+    /// started, so Administrator is asked for once per window.
+    fn kept_helper() -> brokey_core::transaction::KeptHelper {
+        static KEPT: std::sync::OnceLock<brokey_core::transaction::KeptHelper> =
+            std::sync::OnceLock::new();
+        KEPT.get_or_init(Default::default).clone()
     }
 
     /// The one queue every plan in this process waits in.

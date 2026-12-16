@@ -1152,3 +1152,88 @@ fn the_built_helper_checks_plans_and_refuses_to_run_as_a_user() {
     assert!(String::from_utf8_lossy(&run.stderr).contains("only works as root"));
     assert!(run.stdout.is_empty(), "nothing ran");
 }
+
+/// A stand-in helper that notes each start in `starts`, then answers every
+/// plan line it reads with a finished plan. With `once` it exits after the
+/// first, as the real helper does after a failed or cancelled plan.
+fn counting_helper(dir: &Path, starts: &Path, once: bool) -> PathBuf {
+    let helper = dir.join(if once { "helper-once" } else { "helper-kept" });
+    let after = if once { "exit 0" } else { ":" };
+    write_executable(
+        &helper,
+        &format!(
+            "#!/bin/sh\necho started >> {}\nwhile read line; do\n  printf '%s\\n' '{{\"event\":\"plan_finished\",\"plan\":\"test-plan\",\"ok\":true,\"message\":\"Finished.\"}}'\n  {after}\ndone\n",
+            starts.display()
+        ),
+    );
+    helper
+}
+
+fn started(starts: &Path) -> usize {
+    std::fs::read_to_string(starts)
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+fn install_foo() -> Plan {
+    plan(vec![root(
+        "Installing foo",
+        "pacman",
+        &["-S", "--noconfirm", "foo"],
+    )])
+}
+
+/// The owner, 2026-12-16: switching off ten entries asked ten times. With
+/// a kept helper the second plan writes to the first plan's helper, so it
+/// is started, and asks, once.
+#[test]
+fn a_kept_helper_is_asked_for_once_across_plans() {
+    let dir = tempfile::tempdir().unwrap();
+    let starts = dir.path().join("starts");
+    let helper = counting_helper(dir.path(), &starts, false);
+    let kept = brokey_core::transaction::KeptHelper::default();
+    let mut asked = 0;
+    for _ in 0..3 {
+        let runner = runner_with(&helper).with_kept_helper(kept.clone());
+        let (outcome, events) = run_collect(&runner, &install_foo());
+        assert!(outcome.ok, "{}", outcome.message);
+        asked += events
+            .iter()
+            .filter(|e| matches!(e, Event::AuthRequired { .. }))
+            .count();
+    }
+    assert_eq!(started(&starts), 1);
+    assert_eq!(asked, 1, "the page is told to expect a prompt only once");
+}
+
+/// Without one, each plan starts its own helper, as before.
+#[test]
+fn without_a_kept_helper_each_plan_starts_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let starts = dir.path().join("starts");
+    let helper = counting_helper(dir.path(), &starts, false);
+    for _ in 0..2 {
+        let (outcome, _) = run_collect(&runner_with(&helper), &install_foo());
+        assert!(outcome.ok, "{}", outcome.message);
+    }
+    assert_eq!(started(&starts), 2);
+}
+
+/// A kept helper that has exited since its plan is not written to: the
+/// next plan starts another one and succeeds.
+#[test]
+fn a_kept_helper_that_exited_is_started_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let starts = dir.path().join("starts");
+    let helper = counting_helper(dir.path(), &starts, true);
+    let kept = brokey_core::transaction::KeptHelper::default();
+    for _ in 0..2 {
+        let runner = runner_with(&helper).with_kept_helper(kept.clone());
+        let (outcome, _) = run_collect(&runner, &install_foo());
+        assert!(outcome.ok, "{}", outcome.message);
+        // The stand-in exits after answering; give it the moment it takes.
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(started(&starts), 2);
+}

@@ -108,6 +108,11 @@ address, `systemctl enable --now snapd.socket`, `ln -sfn /var/lib/snapd/snap
 JSON event per line on stdout. It has no network code, no search, no
 metadata. `packaging/io.github.spillebulle.brokey.policy` grants it
 `auth_admin_keep`, so a batch of installs is one password.
+Once started, the helper is kept running until the window closes
+(`runner::KeptHelper`), on Windows as on Linux, so a session asks once:
+every later plan is written to the same helper and is still checked
+against the closed list on both sides. A helper that stopped, after a
+failed or cancelled plan, is started again by the next plan that needs it.
 
 When the store is run from a development build the helper beside it is used
 through plain `pkexec` and the generic dialog; nothing is installed to make
