@@ -6,7 +6,8 @@
 //! Nothing here starts a program.
 
 use super::super::view::{
-    FileInfo, RegValue, ServiceInfo, StartupFolder, StartupView, StoreTask, TaskInfo, VersionInfo,
+    Broad, FileInfo, Processes, RegValue, ServiceInfo, StartupFolder, StartupView, StoreTask,
+    TaskInfo, VersionInfo,
 };
 use super::{manifest_startup_tasks, split_args};
 use crate::cleanup::view::{Hive, Listed, ViewError};
@@ -31,8 +32,8 @@ fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
 pub struct LiveStartupView {
     signers: RefCell<HashMap<PathBuf, Option<String>>>,
     versions: RefCell<HashMap<PathBuf, Option<VersionInfo>>>,
-    /// The image path of every process this user may ask, taken once.
-    processes: RefCell<Option<Option<HashSet<String>>>>,
+    /// The running processes, taken once.
+    processes: RefCell<Option<Option<Processes>>>,
 }
 
 impl Default for LiveStartupView {
@@ -64,14 +65,30 @@ pub fn windows_folder() -> Option<PathBuf> {
         .then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize])))
 }
 
-/// `Program Files` and, on a 64-bit machine, `Program Files (x86)`, as the
-/// shell reports them.
-pub fn program_files() -> Vec<PathBuf> {
-    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86};
-    [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86]
-        .into_iter()
-        .filter_map(known_folder)
-        .collect()
+/// The folders that hold many packages' folders, as the shell reports
+/// them: Program Files and its Common Files for both architectures,
+/// ProgramData, the user's profile, `AppData\Local`, `AppData\Roaming` and
+/// `AppData\Local\Programs`.
+pub fn broad_known_folders() -> Vec<PathBuf> {
+    use windows_sys::Win32::UI::Shell::{
+        FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles,
+        FOLDERID_ProgramFilesCommon, FOLDERID_ProgramFilesCommonX86, FOLDERID_ProgramFilesX86,
+        FOLDERID_RoamingAppData, FOLDERID_UserProgramFiles,
+    };
+    [
+        &FOLDERID_ProgramFiles,
+        &FOLDERID_ProgramFilesX86,
+        &FOLDERID_ProgramFilesCommon,
+        &FOLDERID_ProgramFilesCommonX86,
+        &FOLDERID_ProgramData,
+        &FOLDERID_Profile,
+        &FOLDERID_LocalAppData,
+        &FOLDERID_RoamingAppData,
+        &FOLDERID_UserProgramFiles,
+    ]
+    .into_iter()
+    .filter_map(known_folder)
+    .collect()
 }
 
 /// A path as the process list compares it: lower case, backslashes.
@@ -79,10 +96,11 @@ fn image_key(path: &str) -> String {
     path.replace('/', "\\").to_lowercase()
 }
 
-/// The image path of every process whose path this user may read, through
-/// a Toolhelp snapshot and `QueryFullProcessImageNameW`. A process that
-/// will not say is left out, so it never counts as running.
-fn process_images() -> Option<HashSet<String>> {
+/// Every running process, through a Toolhelp snapshot: its image path from
+/// `QueryFullProcessImageNameW` where this user may ask, and otherwise the
+/// file name the snapshot gives, so a process that will not say where it
+/// runs from makes the answer unknown rather than "no".
+fn process_images() -> Option<Processes> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -101,10 +119,11 @@ fn process_images() -> Option<HashSet<String>> {
         }
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut out = HashSet::new();
+        let mut out = Processes::default();
         let mut more = Process32FirstW(snap, &mut entry) != 0;
         while more {
             let pid = entry.th32ProcessID;
+            let mut path = None;
             if pid != 0 {
                 let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
                 if !process.is_null() {
@@ -117,9 +136,20 @@ fn process_images() -> Option<HashSet<String>> {
                         &mut len,
                     ) != 0
                     {
-                        out.insert(image_key(&String::from_utf16_lossy(&buf[..len as usize])));
+                        path = Some(image_key(&String::from_utf16_lossy(&buf[..len as usize])));
                     }
                     CloseHandle(process);
+                }
+            }
+            match path {
+                Some(path) => {
+                    out.paths.insert(path);
+                }
+                None => {
+                    let name = &entry.szExeFile;
+                    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+                    out.opaque
+                        .insert(String::from_utf16_lossy(&name[..len]).to_lowercase());
                 }
             }
             more = Process32NextW(snap, &mut entry) != 0;
@@ -1060,10 +1090,17 @@ impl StartupView for LiveStartupView {
 
     fn running(&self, program: &Path) -> Option<bool> {
         let mut cached = self.processes.borrow_mut();
-        let images = cached.get_or_insert_with(process_images);
-        images
-            .as_ref()
-            .map(|set| set.contains(&image_key(&program.to_string_lossy())))
+        cached
+            .get_or_insert_with(process_images)
+            .as_ref()?
+            .running(program)
+    }
+
+    fn broad_folders(&self) -> Broad {
+        Broad {
+            windows: windows_folder(),
+            exact: broad_known_folders(),
+        }
     }
 
     /// Through the time zone's rules for that date, so a summer date gets

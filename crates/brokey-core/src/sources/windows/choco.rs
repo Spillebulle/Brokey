@@ -925,8 +925,8 @@ impl Source for Choco {
 
     /// A path in a package's directory under `lib`, or in the install
     /// folder of an uninstall key its installer added ([`homes`]).
-    fn owners_of(&self, paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
-        use crate::startup::report::{broad_folders, owned_by_folders};
+    fn owners_of(&self, paths: &[PathBuf]) -> Vec<crate::Claim> {
+        use crate::startup::report::owned_by_folders;
         if paths.is_empty() {
             return Vec::new();
         }
@@ -938,7 +938,7 @@ impl Source for Choco {
                     .map(|home| (PathBuf::from(home.dir), n.id.clone()))
             })
             .collect();
-        owned_by_folders(paths, &folders, &broad_folders())
+        owned_by_folders(paths, &folders)
     }
 
     fn launcher(&self, id: &str) -> Option<crate::launch::Launch> {

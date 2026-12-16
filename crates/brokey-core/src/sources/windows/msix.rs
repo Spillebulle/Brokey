@@ -1331,8 +1331,8 @@ impl Source for Msix {
     }
 
     /// A path in an installed package's own folder, its `InstalledLocation`.
-    fn owners_of(&self, paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
-        use crate::startup::report::{broad_folders, owned_by_folders};
+    fn owners_of(&self, paths: &[PathBuf]) -> Vec<crate::Claim> {
+        use crate::startup::report::owned_by_folders;
         if paths.is_empty() {
             return Vec::new();
         }
@@ -1344,7 +1344,7 @@ impl Source for Msix {
                 Some((PathBuf::from(dir), p.family_name.clone()))
             })
             .collect();
-        owned_by_folders(paths, &folders, &broad_folders())
+        owned_by_folders(paths, &folders)
     }
 }
 

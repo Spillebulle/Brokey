@@ -79,15 +79,17 @@ impl crate::Source for Fake {
     fn plan(&self, _op: &Op) -> crate::Result<Vec<Step>> {
         Ok(Vec::new())
     }
-    fn owners_of(&self, paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
-        let mut out: Vec<(PathBuf, String)> = paths
+    fn owners_of(&self, paths: &[PathBuf]) -> Vec<crate::Claim> {
+        let mut out: Vec<crate::Claim> = paths
             .iter()
             .filter_map(|p| {
                 let key = p.to_string_lossy().replace('\\', "/");
-                self.files.get(&key).map(|id| (p.clone(), id.clone()))
+                self.files
+                    .get(&key)
+                    .map(|id| crate::Claim::exact(p.clone(), id.clone()))
             })
             .collect();
-        out.extend(owned_by_folders(paths, &self.folders, &Broad::default()));
+        out.extend(owned_by_folders(paths, &self.folders));
         out
     }
     fn installed_explicitly(&self, id: &str) -> Option<bool> {
@@ -147,8 +149,7 @@ const DOCKER_UNIT: &str = "/usr/lib/systemd/system/docker.service";
 
 #[test]
 fn a_pacman_owned_unit_is_switchable_only_when_installed_explicitly() {
-    let cache = cache();
-    let report_with = |pacman: Fake| linux_report(&store(vec![pacman]), &kde(), true, cache.path());
+    let report_with = |pacman: Fake| linux_report(&store(vec![pacman]), &kde(), true);
 
     let explicit = report_with(
         Fake::new(SourceKind::Pacman)
@@ -185,12 +186,11 @@ fn a_pacman_owned_unit_is_switchable_only_when_installed_explicitly() {
 
 #[test]
 fn a_foreign_package_is_the_aurs_when_pacman_owns_its_file() {
-    let cache = cache();
     let pacman = Fake::new(SourceKind::Pacman)
         .file(DOCKER_UNIT, "docker")
         .explicit("docker", true);
     let aur = Fake::new(SourceKind::Aur).package("docker", "Docker (AUR)");
-    let report = linux_report(&store(vec![pacman, aur]), &kde(), true, cache.path());
+    let report = linux_report(&store(vec![pacman, aur]), &kde(), true);
     let owner = named(&report, "docker").owner.clone().unwrap();
     assert_eq!(owner.package.source, SourceKind::Aur);
     assert_eq!(owner.name, "Docker (AUR)");
@@ -221,17 +221,15 @@ fn a_users_own_autostart_entry_is_owned_through_its_program_on_path() {
     let pacman = Fake::new(SourceKind::Pacman)
         .package("steam", "Steam")
         .file("/usr/bin/steam", "steam");
-    let cache = cache();
-    let report = linux_report(&store(vec![pacman]), &machine, true, cache.path());
+    let report = linux_report(&store(vec![pacman]), &machine, true);
     let steam = named(&report, "Steam");
     assert_eq!(steam.owner.as_ref().unwrap().package.id, "steam");
 }
 
 #[test]
 fn an_off_unit_is_listed_only_if_masked_or_switched_off_by_brokey() {
-    let cache = cache();
     let store = store(vec![]);
-    let report = linux_report(&store, &kde(), true, cache.path());
+    let report = linux_report(&store, &kde(), true);
     assert!(
         !report.entries.iter().any(|e| e.name == "sshd"),
         "off with no link, and not Brokey's doing"
@@ -246,7 +244,7 @@ fn an_off_unit_is_listed_only_if_masked_or_switched_off_by_brokey() {
             user: false,
         },
     ));
-    let report = linux_report(&store, &machine, true, cache.path());
+    let report = linux_report(&store, &machine, true);
     assert!(!named(&report, "sshd").on);
 }
 
@@ -268,8 +266,7 @@ fn a_profile_d_file_a_package_owns_is_left_out() {
         switched_off: HashSet::new(),
     };
     let pacman = Fake::new(SourceKind::Pacman).file("/etc/profile.d/locale.sh", "filesystem");
-    let cache = cache();
-    let report = linux_report(&store(vec![pacman]), &machine, true, cache.path());
+    let report = linux_report(&store(vec![pacman]), &machine, true);
     let names: Vec<_> = report.entries.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, ["mine.sh"]);
 }
@@ -352,12 +349,22 @@ fn the_longest_folder_wins_and_broad_folders_and_ties_are_ignored() {
         (p("D:\\"), "drive".to_string()),
         (p("C:\\Windows"), "windows".to_string()),
         (p("C:\\WINDOWS\\SysWOW64"), "rundll".to_string()),
+        (p("C:\\ProgramData"), "data".to_string()),
+        (
+            p("C:\\Users\\me\\AppData\\Local\\Programs"),
+            "programs".to_string(),
+        ),
         (p("C:\\Twin"), "a".to_string()),
         (p("C:\\Twin\\"), "b".to_string()),
     ];
     let broad = Broad {
         windows: Some(p("C:\\Windows")),
-        program_files: vec![p("C:\\Program Files"), p("C:\\Program Files (x86)")],
+        exact: vec![
+            p("C:\\Program Files"),
+            p("C:\\Program Files (x86)"),
+            p("C:\\ProgramData"),
+            p("C:\\Users\\me\\AppData\\Local\\Programs"),
+        ],
     };
     let paths = vec![
         p("C:\\Program Files (x86)\\Steam\\steam.exe"),
@@ -366,23 +373,144 @@ fn the_longest_folder_wins_and_broad_folders_and_ties_are_ignored() {
         p("D:\\Tools\\t.exe"),
         p("C:\\Windows\\System32\\x.exe"),
         p("C:\\Windows\\SysWOW64\\XtuService.exe"),
+        p("C:\\ProgramData\\Vendor\\v.exe"),
+        p("C:\\Users\\me\\AppData\\Local\\Programs\\x\\x.exe"),
         p("C:\\Twin\\t.exe"),
         p("C:\\Program Files (x86)\\Steamy\\s.exe"),
     ];
-    let owned = owned_by_folders(&paths, &folders, &broad);
-    let ids: Vec<(&str, &str)> = owned
-        .iter()
-        .map(|(path, id)| (path.to_str().unwrap(), id.as_str()))
-        .collect();
+    let claims = owned_by_folders(&paths, &folders);
+    let owner = |path: &PathBuf| {
+        let on: Vec<(SourceKind, crate::Claim)> = claims
+            .iter()
+            .filter(|c| &c.path == path)
+            .map(|c| (SourceKind::Arp, c.clone()))
+            .collect();
+        best_claims(&on, &broad).first().map(|r| r.id.clone())
+    };
+    let owners: Vec<Option<String>> = paths.iter().map(owner).collect();
+    let s = |x: &str| Some(x.to_string());
     assert_eq!(
-        ids,
+        owners,
         [
-            ("C:\\Program Files (x86)\\Steam\\steam.exe", "steam"),
-            (
-                "c:/program files (x86)/steam/steamapps/common/game/game.exe",
-                "game"
-            ),
+            s("steam"),
+            s("game"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None
         ]
+    );
+}
+
+#[test]
+fn across_sources_the_most_specific_folder_wins() {
+    let text = std::fs::read_to_string(fixtures().join("windows.json")).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    json["registry"]["Hkcu"]["Software\\Microsoft\\Windows\\CurrentVersion\\Run"]["values"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!([
+            "Game",
+            {"sz": "\"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Game\\game.exe\""}
+        ]));
+    let view = FixtureStartupView::from_json(&json.to_string());
+    let winget = Fake::new(SourceKind::Winget)
+        .package("Valve.Steam", "Steam")
+        .folder("C:\\Program Files (x86)\\Steam", "Valve.Steam");
+    let arp = Fake::new(SourceKind::Arp)
+        .package("hkcu\\Steam App 1", "The Game")
+        .folder(
+            "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Game",
+            "hkcu\\Steam App 1",
+        );
+    let cache = cache();
+    let report = windows_report(&store(vec![winget, arp]), &view, true, cache.path());
+    let game = named(&report, "Game")
+        .owner
+        .clone()
+        .expect("the game's folder");
+    assert_eq!(game.package.source, SourceKind::Arp);
+    assert_eq!(game.name, "The Game");
+    let steam = named(&report, "Steam").owner.clone().unwrap();
+    assert_eq!(steam.package.id, "Valve.Steam");
+
+    // Two package managers claiming the same folder for different packages
+    // is a guess: no owner.
+    let a = Fake::new(SourceKind::Winget)
+        .package("A", "A")
+        .folder("C:\\Program Files (x86)\\Steam", "A");
+    let b = Fake::new(SourceKind::Scoop)
+        .package("B", "B")
+        .folder("C:\\Program Files (x86)\\Steam", "B");
+    let report = windows_report(&store(vec![a, b]), &view, true, cache.path());
+    assert_eq!(named(&report, "Steam").owner, None);
+}
+
+#[test]
+fn a_program_running_in_a_process_that_will_not_say_its_path_is_unknown() {
+    let text = std::fs::read_to_string(fixtures().join("windows.json")).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    json["opaque_processes"] = serde_json::json!(["Steam.exe"]);
+    let view = FixtureStartupView::from_json(&json.to_string());
+    assert_eq!(windows_detail_of(&view, "Steam").running, None);
+    assert_eq!(windows_detail_of(&view, "Helper").running, Some(false));
+}
+
+#[test]
+fn on_linux_an_unreadable_exe_link_makes_running_unknown() {
+    use std::io::{Error, ErrorKind};
+    let same = |p: &Path| PathBuf::from(slash(p));
+    let program = Path::new("/usr/bin/steam");
+    let ok = |s: &str| Ok(PathBuf::from(s));
+    let gone = || Err(Error::from(ErrorKind::NotFound));
+    let denied = || Err(Error::from(ErrorKind::PermissionDenied));
+    assert_eq!(
+        running_among(program, [denied(), ok("/usr/bin/steam")].into_iter(), &same),
+        Some(true)
+    );
+    assert_eq!(
+        running_among(program, [ok("/usr/bin/steam (deleted)")].into_iter(), &same),
+        Some(true)
+    );
+    assert_eq!(
+        running_among(program, [ok("/usr/bin/bash"), denied()].into_iter(), &same),
+        None
+    );
+    assert_eq!(
+        running_among(program, [ok("/usr/bin/bash"), gone()].into_iter(), &same),
+        Some(false)
+    );
+}
+
+#[test]
+fn the_broad_folders_come_from_the_view() {
+    let text = std::fs::read_to_string(fixtures().join("windows.json")).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    json["broad"] = serde_json::json!(["C:\\Program Files (x86)"]);
+    let view = FixtureStartupView::from_json(&json.to_string());
+    let arp = Fake::new(SourceKind::Arp)
+        .package("hklm\\Everything", "Everything")
+        .folder("C:\\Program Files (x86)", "hklm\\Everything");
+    let cache = cache();
+    let report = windows_report(&store(vec![arp]), &view, true, cache.path());
+    assert_eq!(named(&report, "Steam").owner, None);
+    let report = windows_report(
+        &store(vec![
+            Fake::new(SourceKind::Arp)
+                .package("hklm\\Everything", "Everything")
+                .folder("C:\\Program Files (x86)", "hklm\\Everything"),
+        ]),
+        &windows_view(),
+        true,
+        cache.path(),
+    );
+    assert!(
+        named(&report, "Steam").owner.is_some(),
+        "not broad in the plain fixture"
     );
 }
 
@@ -547,15 +675,14 @@ fn the_linux_detail_moves_the_script_into_the_preview_and_names_the_package() {
         .file(DOCKER_UNIT, "docker")
         .explicit("docker", true);
     let store = store(vec![pacman]);
-    let cache = cache();
-    let report = linux_report(&store, &kde(), true, cache.path());
+    let report = linux_report(&store, &kde(), true);
     let id = named(&report, "docker").id.clone();
-    let detail = linux_detail(&store, &kde(), &id, cache.path()).unwrap();
+    let detail = linux_detail(&store, &kde(), &id).unwrap();
     assert_eq!(fact(&detail, "Package"), Some("docker"));
     assert_eq!(detail.location, DOCKER_UNIT);
 
     let id = named(&report, ".profile").id.clone();
-    let detail = linux_detail(&store, &kde(), &id, cache.path()).unwrap();
+    let detail = linux_detail(&store, &kde(), &id).unwrap();
     assert!(
         detail
             .preview
@@ -624,7 +751,12 @@ fn live_startup_report_on_this_machine() {
         let raws = read_windows(&view, &mut Vec::new());
         println!("read_windows: {:?}", started.elapsed());
         let started = Instant::now();
-        let claimed = claims(&store, &raws, &|raw| raw.program.iter().cloned().collect());
+        let claimed = claims(
+            &store,
+            &raws,
+            &|raw| raw.program.iter().cloned().collect(),
+            &view.broad_folders(),
+        );
         println!(
             "owners_of: {:?}, {} claimed",
             started.elapsed(),

@@ -951,10 +951,10 @@ impl Source for Winget {
     /// A path in the install folder of an uninstall entry the catalogue
     /// joins to a package, through the same join the Installed page uses.
     /// Read from the catalogue already on disk; never downloads one.
-    fn owners_of(&self, paths: &[std::path::PathBuf]) -> Vec<(std::path::PathBuf, String)> {
+    fn owners_of(&self, paths: &[std::path::PathBuf]) -> Vec<crate::Claim> {
         #[cfg(windows)]
         {
-            use crate::startup::report::{arp_folders, broad_folders, owned_by_folders};
+            use crate::startup::report::{arp_folders, owned_by_folders};
             if paths.is_empty() {
                 return Vec::new();
             }
@@ -966,7 +966,7 @@ impl Source for Winget {
                 return Vec::new();
             };
             let folders = arp_folders(joined.iter().map(|(id, e)| (e, id.clone())));
-            owned_by_folders(paths, &folders, &broad_folders())
+            owned_by_folders(paths, &folders)
         }
         #[cfg(not(windows))]
         {

@@ -204,12 +204,13 @@ pub trait Source: Send + Sync {
         None
     }
 
-    /// Which of these files belong to a package this source installed: the
-    /// path as asked, with the package's id. On Windows a path belongs to
-    /// the package whose install folder holds it, the longest folder
-    /// winning; on Linux to the package whose file list names it. A path
-    /// no package claims is left out. Reads the disk, never changes it.
-    fn owners_of(&self, _paths: &[std::path::PathBuf]) -> Vec<(std::path::PathBuf, String)> {
+    /// Which of these files belong to a package this source installed. On
+    /// Windows a path is claimed by every package whose install folder holds
+    /// it, with that folder, and the caller keeps the most specific claim
+    /// across all sources; on Linux by the package whose file list names
+    /// it. A path no package claims is left out. Reads the disk, never
+    /// changes it.
+    fn owners_of(&self, _paths: &[std::path::PathBuf]) -> Vec<Claim> {
         Vec::new()
     }
 
@@ -217,6 +218,30 @@ pub trait Source: Send + Sync {
     /// pulled in as a dependency. `None` when this source cannot say.
     fn installed_explicitly(&self, _id: &str) -> Option<bool> {
         None
+    }
+}
+
+/// One package's claim on a file: see [`Source::owners_of`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claim {
+    /// The path as asked.
+    pub path: std::path::PathBuf,
+    /// The package's id in the claiming source.
+    pub id: String,
+    /// The install folder that holds the path, or `None` when the package's
+    /// own file list names the path itself, which is as specific as a claim
+    /// can be.
+    pub folder: Option<std::path::PathBuf>,
+}
+
+impl Claim {
+    /// A claim on the file itself.
+    pub fn exact(path: std::path::PathBuf, id: String) -> Claim {
+        Claim {
+            path,
+            id,
+            folder: None,
+        }
     }
 }
 

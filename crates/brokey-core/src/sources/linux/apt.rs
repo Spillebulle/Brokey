@@ -502,9 +502,12 @@ impl Source for Apt {
     }
 
     /// The `info/*.list` file that names each path, beside `status`.
-    fn owners_of(&self, paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    fn owners_of(&self, paths: &[PathBuf]) -> Vec<crate::Claim> {
         match self.status_path.parent() {
-            Some(dir) => list_owners(&dir.join("info"), paths),
+            Some(dir) => list_owners(&dir.join("info"), paths)
+                .into_iter()
+                .map(|(path, id)| crate::Claim::exact(path, id))
+                .collect(),
             None => Vec::new(),
         }
     }

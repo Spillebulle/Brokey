@@ -945,8 +945,8 @@ impl Source for Scoop {
     }
 
     /// A path in an app's own directory, `apps\<name>`.
-    fn owners_of(&self, paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
-        use crate::startup::report::{broad_folders, owned_by_folders};
+    fn owners_of(&self, paths: &[PathBuf]) -> Vec<crate::Claim> {
+        use crate::startup::report::owned_by_folders;
         if paths.is_empty() {
             return Vec::new();
         }
@@ -955,7 +955,7 @@ impl Source for Scoop {
             .into_iter()
             .map(|(name, _)| (apps.join(&name), name))
             .collect();
-        owned_by_folders(paths, &folders, &broad_folders())
+        owned_by_folders(paths, &folders)
     }
 }
 

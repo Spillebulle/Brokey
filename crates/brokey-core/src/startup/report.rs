@@ -11,12 +11,12 @@
 
 use super::classify::{self, MASKED};
 use super::scripts::has_script_extension;
-use super::view::StartupView;
+use super::view::{Broad, StartupView};
 use super::windows::{STORE_STATE, filetime_text, key_text};
 use super::{LinuxRoots, Location, Raw, assemble, entry_id, preview, read_linux, read_windows};
 use crate::{
-    App, Error, PackageRef, Picture, Platform, Result, SourceKind, StartupDetail, StartupEntry,
-    StartupFact, StartupKind, StartupOwner, StartupReport, StartupWhen, Store,
+    App, Claim, Error, PackageRef, Picture, Platform, Result, SourceKind, StartupDetail,
+    StartupEntry, StartupFact, StartupKind, StartupOwner, StartupReport, StartupWhen, Store,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -110,85 +110,98 @@ fn folder_key(path: &Path) -> String {
         .to_string()
 }
 
-/// The folders too broad to be any one package's.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Broad {
-    /// The Windows folder as the system reports it. Nothing inside it is an
-    /// install folder: an uninstaller that is `rundll32` names `SysWOW64`.
-    pub windows: Option<PathBuf>,
-    /// The Program Files folders, which hold every package's folder.
-    pub program_files: Vec<PathBuf>,
-}
-
-/// A drive's root, a bare name, a Program Files folder itself, or anything
-/// in the Windows folder: none says which package a file belongs to.
-fn too_broad(key: &str, windows: Option<&str>, program_files: &HashSet<String>) -> bool {
+/// A drive's root, a bare name, one of the folders that hold many
+/// packages' folders, or anything in the Windows folder: none says which
+/// package a file belongs to.
+fn too_broad(key: &str, windows: Option<&str>, exact: &HashSet<String>) -> bool {
     !key.contains('\\')
-        || program_files.contains(key)
+        || exact.contains(key)
         || windows.is_some_and(|w| key == w || key.starts_with(&format!("{w}\\")))
 }
 
-/// Which package each path belongs to, by the install folders the packages
-/// have. A path belongs to the package whose folder holds it, compared
-/// without regard to case or to which slash, and the longest folder wins.
-/// Two packages with the same folder are a guess, so neither wins. A folder
-/// that is [`too_broad`] is never an install folder.
-pub fn owned_by_folders(
-    paths: &[PathBuf],
-    folders: &[(PathBuf, String)],
-    broad: &Broad,
-) -> Vec<(PathBuf, String)> {
-    let windows = broad.windows.as_deref().map(folder_key);
-    let program_files: HashSet<String> =
-        broad.program_files.iter().map(|b| folder_key(b)).collect();
-    let folders: Vec<(String, &str)> = folders
+/// Every claim the install folders make: each path, with each package
+/// whose folder holds it and that folder, compared without regard to case
+/// or to which slash. Which claim wins is decided across all sources by
+/// [`best_claims`].
+pub fn owned_by_folders(paths: &[PathBuf], folders: &[(PathBuf, String)]) -> Vec<Claim> {
+    let keyed: Vec<(String, &PathBuf, &String)> = folders
         .iter()
-        .map(|(folder, id)| (folder_key(folder), id.as_str()))
-        .filter(|(key, _)| !too_broad(key, windows.as_deref(), &program_files))
+        .map(|(folder, id)| (folder_key(folder), folder, id))
+        .filter(|(key, _, _)| key.contains('\\'))
         .collect();
     let mut out = Vec::new();
     for path in paths {
         let key = folder_key(path);
-        let inside: Vec<&(String, &str)> = folders
-            .iter()
-            .filter(|(folder, _)| {
-                key.len() > folder.len() + 1
-                    && key.starts_with(folder.as_str())
-                    && key.as_bytes()[folder.len()] == b'\\'
-            })
-            .collect();
-        let Some(longest) = inside.iter().map(|(folder, _)| folder.len()).max() else {
-            continue;
-        };
-        let ids: HashSet<&str> = inside
-            .iter()
-            .filter(|(folder, _)| folder.len() == longest)
-            .map(|(_, id)| *id)
-            .collect();
-        if ids.len() == 1
-            && let Some(id) = ids.into_iter().next()
-        {
-            out.push((path.clone(), id.to_string()));
+        for (folder_key, folder, id) in &keyed {
+            if key.len() > folder_key.len() + 1
+                && key.starts_with(folder_key.as_str())
+                && key.as_bytes()[folder_key.len()] == b'\\'
+            {
+                out.push(Claim {
+                    path: path.clone(),
+                    id: (*id).clone(),
+                    folder: Some((*folder).clone()),
+                });
+            }
         }
     }
     out
 }
 
-/// This machine's [`Broad`] folders, from the system, never the
-/// environment. Empty off Windows.
-pub fn broad_folders() -> Broad {
-    #[cfg(windows)]
-    {
-        static BROAD: std::sync::OnceLock<Broad> = std::sync::OnceLock::new();
-        BROAD
-            .get_or_init(|| Broad {
-                windows: super::windows::windows_folder(),
-                program_files: super::windows::program_files(),
-            })
-            .clone()
+/// The claims on one path that decide its owner, across every source.
+///
+/// A claim on the file itself is the most specific; otherwise the longest
+/// install folder wins, and a folder that is [`too_broad`] never does. At
+/// that length, two packages managers' claims (or, with none, two
+/// Add/Remove Programs entries) naming different packages are a guess, so
+/// nothing is returned. A package manager's claim comes before an Add/Remove
+/// Programs one for the same folder, which is that same installation as
+/// Windows lists it.
+pub fn best_claims(claims: &[(SourceKind, Claim)], broad: &Broad) -> Vec<PackageRef> {
+    let windows = broad.windows.as_deref().map(folder_key);
+    let exact: HashSet<String> = broad.exact.iter().map(|f| folder_key(f)).collect();
+    let scored: Vec<(usize, PackageRef)> = claims
+        .iter()
+        .filter_map(|(source, claim)| {
+            let depth = match &claim.folder {
+                None => usize::MAX,
+                Some(folder) => {
+                    let key = folder_key(folder);
+                    if too_broad(&key, windows.as_deref(), &exact) {
+                        return None;
+                    }
+                    key.len()
+                }
+            };
+            Some((
+                depth,
+                PackageRef {
+                    source: *source,
+                    id: claim.id.clone(),
+                },
+            ))
+        })
+        .collect();
+    let Some(deepest) = scored.iter().map(|(depth, _)| *depth).max() else {
+        return Vec::new();
+    };
+    let mut top: Vec<PackageRef> = Vec::new();
+    for (depth, package) in scored {
+        let seen = top
+            .iter()
+            .any(|p| p.source == package.source && p.id.eq_ignore_ascii_case(&package.id));
+        if depth == deepest && !seen {
+            top.push(package);
+        }
     }
-    #[cfg(not(windows))]
-    Broad::default()
+    let managers = top.iter().filter(|p| p.source != SourceKind::Arp).count();
+    let deciding = if managers > 0 { managers } else { top.len() };
+    if deciding > 1 {
+        return Vec::new();
+    }
+    // Stable: the package manager first, then the same folder's entry.
+    top.sort_by_key(|p| p.source == SourceKind::Arp);
+    top
 }
 
 /// The install folders of Add/Remove Programs entries, each with the id the
@@ -285,42 +298,45 @@ fn choose_owner(claims: &[PackageRef], installed: Option<&Installed>) -> Option<
 }
 
 /// Ask every source which of the paths it owns, once for the whole list,
-/// and give each entry its claims: those for the first of its paths that
-/// any source claims, after `direct` (a Store task's own package).
+/// and give each entry the claims that decide its owner ([`best_claims`])
+/// for the first of its paths that has any, after a Store task's own
+/// package, which is its owner whatever else claims the program.
 fn claims(
     store: &Store,
     raws: &[Raw],
     lookups: &dyn Fn(&Raw) -> Vec<PathBuf>,
+    broad: &Broad,
 ) -> Vec<Vec<PackageRef>> {
     let per_raw: Vec<Vec<PathBuf>> = raws.iter().map(lookups).collect();
     let mut all: Vec<PathBuf> = per_raw.iter().flatten().cloned().collect();
     all.sort();
     all.dedup();
-    let mut found: HashMap<PathBuf, Vec<PackageRef>> = HashMap::new();
+    let mut found: HashMap<PathBuf, Vec<(SourceKind, Claim)>> = HashMap::new();
     if !all.is_empty() {
         for source in &store.sources {
-            for (path, id) in source.owners_of(&all) {
-                found.entry(path).or_default().push(PackageRef {
-                    source: source.kind(),
-                    id,
-                });
+            for claim in source.owners_of(&all) {
+                found
+                    .entry(claim.path.clone())
+                    .or_default()
+                    .push((source.kind(), claim));
             }
         }
     }
     raws.iter()
         .zip(&per_raw)
         .map(|(raw, paths)| {
-            let mut out = Vec::new();
             if let Location::StoreTask { family, .. } = &raw.location {
-                out.push(PackageRef {
+                return vec![PackageRef {
                     source: SourceKind::Msix,
                     id: family.clone(),
-                });
+                }];
             }
-            if let Some(claimed) = paths.iter().find_map(|p| found.get(p)) {
-                out.extend(claimed.iter().cloned());
-            }
-            out
+            paths
+                .iter()
+                .filter_map(|p| found.get(p))
+                .map(|claimed| best_claims(claimed, broad))
+                .find(|best| !best.is_empty())
+                .unwrap_or_default()
         })
         .collect()
 }
@@ -394,7 +410,12 @@ fn windows_pairs(
         raws.retain(|r| entry_id(r.kind, &r.location) == id);
     }
     let root = system_root(view, unreadable);
-    let claims = claims(store, &raws, &|raw| raw.program.iter().cloned().collect());
+    let claims = claims(
+        store,
+        &raws,
+        &|raw| raw.program.iter().cloned().collect(),
+        &view.broad_folders(),
+    );
     let installed = (names && !raws.is_empty()).then(|| Installed::read(store));
     judge(raws, &claims, installed.as_ref(), Platform::Windows, &root)
 }
@@ -681,7 +702,12 @@ fn linux_pairs(
     if let Some(id) = only {
         raws.retain(|r| entry_id(r.kind, &r.location) == id);
     }
-    let all_claims = claims(store, &raws, &|raw| linux_lookups(machine, raw));
+    let all_claims = claims(
+        store,
+        &raws,
+        &|raw| linux_lookups(machine, raw),
+        &Broad::default(),
+    );
     // A file in /etc/profile.d that a package installed is the system's
     // plumbing; only the ones somebody put there by hand are shown.
     let mut kept_raws = Vec::new();
@@ -735,12 +761,7 @@ fn linux_icons(machine: &LinuxMachine, pairs: &mut [(Raw, StartupEntry)]) {
 }
 
 /// Everything that starts on Linux.
-pub fn linux_report(
-    store: &Store,
-    machine: &LinuxMachine,
-    show_system: bool,
-    _cache: &Path,
-) -> StartupReport {
+pub fn linux_report(store: &Store, machine: &LinuxMachine, show_system: bool) -> StartupReport {
     let mut unreadable = Vec::new();
     let mut pairs = linux_pairs(store, machine, true, None, &mut unreadable);
     if !show_system {
@@ -758,29 +779,62 @@ pub fn linux_entry(store: &Store, machine: &LinuxMachine, id: &str) -> Result<(R
         .ok_or_else(|| Error::new(CHANGED))
 }
 
-/// Whether a process runs this file now, from `/proc/*/exe` under the root.
-/// A process whose link this user may not read does not count. `None` when
-/// there is no `/proc` to read.
+/// Whether a process runs this file now, from `/proc/*/exe` under the root,
+/// both sides canonicalised through the root. `None` when there is no
+/// `/proc` to read; see [`running_among`] for the rest.
 fn linux_running(machine: &LinuxMachine, program: &Path) -> Option<bool> {
     let proc_dir = machine.roots.root.join("proc");
     let entries = std::fs::read_dir(proc_dir).ok()?;
-    let wanted = slash(program);
-    Some(entries.flatten().any(|e| {
-        e.file_name()
-            .to_string_lossy()
-            .bytes()
-            .all(|b| b.is_ascii_digit())
-            && std::fs::read_link(e.path().join("exe")).is_ok_and(|target| slash(&target) == wanted)
-    }))
+    let exes = entries
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+        })
+        .map(|e| std::fs::read_link(e.path().join("exe")));
+    let canonical = |logical: &Path| {
+        let real = machine
+            .roots
+            .root
+            .join(slash(logical).trim_start_matches('/'));
+        std::fs::canonicalize(&real).unwrap_or(real)
+    };
+    running_among(program, exes, &canonical)
+}
+
+/// `Some(true)` when one of the processes' executables is `program`;
+/// `None` when none is but some process's link could not be read, so it
+/// might have been; `Some(false)` otherwise. A link that is not there (a
+/// kernel thread, a process that has just ended) says nothing. A file
+/// replaced since it started reads `<path> (deleted)` and is still that
+/// program. `canonical` makes both sides comparable.
+fn running_among(
+    program: &Path,
+    exes: impl Iterator<Item = std::io::Result<PathBuf>>,
+    canonical: &dyn Fn(&Path) -> PathBuf,
+) -> Option<bool> {
+    let wanted = canonical(program);
+    let mut unknown = false;
+    for exe in exes {
+        match exe {
+            Ok(target) => {
+                let text = slash(&target);
+                let text = text.strip_suffix(" (deleted)").unwrap_or(&text);
+                if canonical(Path::new(text)) == wanted {
+                    return Some(true);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => unknown = true,
+        }
+    }
+    if unknown { None } else { Some(false) }
 }
 
 /// Everything Brokey can read about one Linux entry, read afresh.
-pub fn linux_detail(
-    store: &Store,
-    machine: &LinuxMachine,
-    id: &str,
-    _cache: &Path,
-) -> Result<StartupDetail> {
+pub fn linux_detail(store: &Store, machine: &LinuxMachine, id: &str) -> Result<StartupDetail> {
     let mut unreadable = Vec::new();
     let mut pairs = linux_pairs(store, machine, true, Some(id), &mut unreadable);
     let at = pairs
@@ -960,6 +1014,7 @@ fn size_text(bytes: u64) -> String {
 
 // ── This machine ────────────────────────────────────────────────────────────
 
+#[cfg(windows)]
 fn cache_dir() -> PathBuf {
     crate::system::Dirs::new().cache
 }
@@ -974,7 +1029,7 @@ pub fn live_report(store: &Store, show_system: bool) -> StartupReport {
     #[cfg(unix)]
     {
         match LinuxMachine::live() {
-            Some(machine) => linux_report(store, &machine, show_system, &cache_dir()),
+            Some(machine) => linux_report(store, &machine, show_system),
             None => StartupReport {
                 available: false,
                 note: Some(NO_HOME.to_string()),
@@ -994,7 +1049,7 @@ pub fn live_detail(store: &Store, id: &str) -> Result<StartupDetail> {
     #[cfg(unix)]
     {
         let machine = LinuxMachine::live().ok_or_else(|| Error::new(NO_HOME))?;
-        linux_detail(store, &machine, id, &cache_dir())
+        linux_detail(store, &machine, id)
     }
 }
 

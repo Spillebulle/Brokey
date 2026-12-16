@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 mod live;
 #[cfg(windows)]
-pub use live::{LiveStartupView, program_files, windows_folder};
+pub use live::{LiveStartupView, broad_known_folders, windows_folder};
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_ONCE: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
@@ -140,13 +140,15 @@ fn plural(n: u32, one: &str, many: &str) -> String {
     }
 }
 
-/// `C:\Windows`, or the usual place when the environment does not say.
 /// The Windows folder as the system reports it, never as the environment
-/// says: a user can set `SystemRoot` in `HKCU\Environment`.
+/// says: a user can set `SystemRoot` in `HKCU\Environment`. Empty when the
+/// system will not say, which is the safe direction: nothing is looked for
+/// in, or judged as, Windows' own folder. The report agrees (see
+/// `report::system_root`).
 fn system_root(view: &dyn StartupView) -> String {
     view.windows_folder()
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| r"C:\Windows".to_string())
+        .unwrap_or_default()
 }
 
 /// A module given to `rundll32` or `regsvr32` by name alone is loaded from
@@ -160,6 +162,9 @@ fn resolve_modules(view: &dyn StartupView, program: &Path, args: &mut [String]) 
         _ => return,
     };
     let root = system_root(view);
+    if root.is_empty() {
+        return;
+    }
     let mut seen = 0;
     for arg in args.iter_mut() {
         if seen >= modules {
@@ -204,7 +209,9 @@ fn program_of(view: &dyn StartupView, command: &str) -> Option<(PathBuf, Vec<Str
         line = rest.to_string();
     }
     let lower = line.to_lowercase();
-    if lower.starts_with(r"\systemroot\") {
+    if root.is_empty() {
+        // Nowhere to put a `\SystemRoot\` path: it stays as written.
+    } else if lower.starts_with(r"\systemroot\") {
         line = format!(r"{root}\{}", &line[r"\systemroot\".len()..]);
     } else if lower.starts_with(r"system32\") {
         line = format!(r"{root}\{line}");
@@ -219,7 +226,7 @@ fn program_of(view: &dyn StartupView, command: &str) -> Option<(PathBuf, Vec<Str
 fn found_bare(view: &dyn StartupView, program: PathBuf) -> PathBuf {
     let root = system_root(view);
     let text = program.to_string_lossy().into_owned();
-    if !has_separator(&text) {
+    if !root.is_empty() && !has_separator(&text) {
         let named = |name: &str| {
             [
                 format!(r"{root}\System32\{name}"),
@@ -685,10 +692,17 @@ impl Reader<'_> {
     fn policy_scripts(&mut self) {
         let root = system_root(self.view);
         let mut seen: HashSet<(String, String)> = HashSet::new();
-        for (scope_dir, section, scope, when) in [
-            ("User", "Logon", Scope::User, StartupWhen::SignIn),
-            ("Machine", "Startup", Scope::Machine, StartupWhen::Boot),
-        ] {
+        // The local policy's files are in the Windows folder: without it,
+        // only the registry's record is read.
+        let local: &[(&str, &str, Scope, StartupWhen)] = if root.is_empty() {
+            &[]
+        } else {
+            &[
+                ("User", "Logon", Scope::User, StartupWhen::SignIn),
+                ("Machine", "Startup", Scope::Machine, StartupWhen::Boot),
+            ]
+        };
+        for &(scope_dir, section, scope, when) in local {
             let scripts_dir = format!(r"{root}\System32\GroupPolicy\{scope_dir}\Scripts");
             for ini in ["scripts.ini", "psscripts.ini"] {
                 let file = PathBuf::from(format!(r"{scripts_dir}\{ini}"));
@@ -789,18 +803,21 @@ impl Reader<'_> {
             .view
             .env("ProgramFiles")
             .unwrap_or_else(|| r"C:\Program Files".to_string());
-        let mut places: Vec<(PathBuf, Scope, &str)> = vec![
-            (
-                PathBuf::from(format!(r"{root}\System32\WindowsPowerShell\v1.0")),
-                Scope::Machine,
-                "Windows PowerShell",
-            ),
-            (
-                PathBuf::from(format!(r"{program_files}\PowerShell\7")),
-                Scope::Machine,
-                "PowerShell 7",
-            ),
-        ];
+        let mut places: Vec<(PathBuf, Scope, &str)> = vec![(
+            PathBuf::from(format!(r"{program_files}\PowerShell\7")),
+            Scope::Machine,
+            "PowerShell 7",
+        )];
+        if !root.is_empty() {
+            places.insert(
+                0,
+                (
+                    PathBuf::from(format!(r"{root}\System32\WindowsPowerShell\v1.0")),
+                    Scope::Machine,
+                    "Windows PowerShell",
+                ),
+            );
+        }
         if let Some(docs) = self.view.folder(StartupFolder::Documents) {
             places.push((
                 docs.join("WindowsPowerShell"),

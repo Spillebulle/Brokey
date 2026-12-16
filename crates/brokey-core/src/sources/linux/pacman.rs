@@ -1063,8 +1063,11 @@ impl Source for Pacman {
 
     /// Every installed package's `files`, repository and foreign alike: the
     /// page looks a foreign one up in the AUR's list.
-    fn owners_of(&self, paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    fn owners_of(&self, paths: &[PathBuf]) -> Vec<crate::Claim> {
         super::alpmdb::owners(&self.paths.local_dir, paths)
+            .into_iter()
+            .map(|(path, id)| crate::Claim::exact(path, id))
+            .collect()
     }
 
     /// No `%REASON%` in the package's `desc`, or a reason of 0.
@@ -1176,7 +1179,7 @@ impl Source for Arc<Pacman> {
         Source::launcher(self.as_ref(), id)
     }
 
-    fn owners_of(&self, paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    fn owners_of(&self, paths: &[PathBuf]) -> Vec<crate::Claim> {
         Source::owners_of(self.as_ref(), paths)
     }
 
