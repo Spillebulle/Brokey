@@ -1127,6 +1127,7 @@ impl Source for Pacman {
             Op::ClearLeftovers { .. }
             | Op::Restore { .. }
             | Op::EmptyHolding { .. }
+            | Op::Startup { .. }
             | Op::ForceRemove { .. } => return Ok(Vec::new()),
         };
         Ok(vec![step])

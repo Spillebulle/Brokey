@@ -1041,6 +1041,8 @@ function stepsFor(op: Op): Step[] {
       return [{ source: "arp", title: "Emptying the holding area", command: cmd("brokey-empty", op.holding ?? "all"), needs_root: false, weight: 1 }];
     case "forceremove":
       return [{ source: "arp", title: "Removing its folder and registry entry", command: cmd("brokey-force", op.package.id), needs_root: false, weight: 2 }];
+    case "startup":
+      return [{ source: "arp", title: op.on ? "Switching it on" : "Switching it off", command: cmd("brokey-startup", op.entry), needs_root: false, weight: 1 }];
   }
 }
 

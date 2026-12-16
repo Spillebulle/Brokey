@@ -143,6 +143,11 @@ impl Gatherer<'_> {
                 Some(cleanup::empty(holding.as_deref(), self.planning)?)
             }
             Op::ForceRemove { package } => Some(cleanup::force(package, self.planning)?),
+            Op::Startup { .. } => {
+                return Err(crate::Error::new(
+                    "Switching startup entries is not available yet.",
+                ));
+            }
             _ => None,
         };
         if let Some(steps) = cleanup_steps {
@@ -918,6 +923,7 @@ mod tests {
             Op::Restore { holding } => holding.clone(),
             Op::EmptyHolding { holding } => holding.clone().unwrap_or_else(|| "all".to_string()),
             Op::ForceRemove { package } => package.id.clone(),
+            Op::Startup { entry, .. } => entry.clone(),
         }
     }
 
@@ -959,6 +965,7 @@ mod tests {
             Op::ClearLeftovers { .. }
             | Op::Restore { .. }
             | Op::EmptyHolding { .. }
+            | Op::Startup { .. }
             | Op::ForceRemove { .. } => panic!("a source is never asked to plan a cleanup"),
         }
     }

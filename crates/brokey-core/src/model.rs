@@ -373,6 +373,12 @@ pub enum Op {
     ForceRemove {
         package: PackageRef,
     },
+    /// Switch a startup entry on or off. `entry` is the id from
+    /// `StartupReport`, so the page never sends a path or a key.
+    Startup {
+        entry: String,
+        on: bool,
+    },
 }
 
 impl Op {
@@ -387,7 +393,10 @@ impl Op {
             Op::UpdateAll { source } | Op::Refresh { source } | Op::Setup { source } => {
                 Some(*source)
             }
-            Op::ClearLeftovers { .. } | Op::Restore { .. } | Op::EmptyHolding { .. } => None,
+            Op::ClearLeftovers { .. }
+            | Op::Restore { .. }
+            | Op::EmptyHolding { .. }
+            | Op::Startup { .. } => None,
         }
     }
 }
@@ -698,9 +707,113 @@ pub struct FeaturesReport {
     pub features: Vec<WindowsFeature>,
 }
 
+/// Where a startup entry lives, which decides how it is switched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupKind {
+    RunKey,
+    RunOnce,
+    StartupFolder,
+    StoreApp,
+    Task,
+    Service,
+    CmdAutoRun,
+    PolicyScript,
+    Winlogon,
+    PowerShellProfile,
+    Autostart,
+    KdeScript,
+    UserUnit,
+    SystemUnit,
+    Timer,
+    ShellFile,
+    CronReboot,
+    RcLocal,
+}
+
+/// When an entry runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupWhen {
+    SignIn,
+    Boot,
+    ShellStart,
+}
+
+/// The installed application a startup entry belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupOwner {
+    pub package: PackageRef,
+    pub name: String,
+}
+
+/// One thing that starts by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupEntry {
+    /// Opaque and stable across reads; what `Op::Startup` carries.
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    pub kind: StartupKind,
+    pub when: StartupWhen,
+    pub scope: Scope,
+    pub on: bool,
+    pub system: bool,
+    /// The sentence for why it cannot be switched.
+    pub locked: Option<String>,
+    pub owner: Option<StartupOwner>,
+    pub icon: Option<Picture>,
+    pub publisher: Option<String>,
+    /// The script file when the program is an interpreter.
+    pub script: Option<PathBuf>,
+}
+
+/// What the Startup page draws.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupReport {
+    pub available: bool,
+    /// One sentence for the page when the list could not be read.
+    pub note: Option<String>,
+    pub entries: Vec<StartupEntry>,
+    /// Places that could not be read, named for the page.
+    pub unreadable: Vec<String>,
+}
+
+/// One labelled line in an entry's detail.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupFact {
+    pub label: String,
+    pub value: String,
+    pub copy: bool,
+}
+
+/// What the detail panel of a startup entry draws.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupDetail {
+    pub entry: StartupEntry,
+    pub facts: Vec<StartupFact>,
+    pub location: String,
+    pub open: Option<PathBuf>,
+    pub running: Option<bool>,
+    pub preview: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_startup_op_serialises_as_the_page_sends_it() {
+        let op = Op::Startup {
+            entry: "run:user:Steam".to_string(),
+            on: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&op).unwrap(),
+            r#"{"op":"startup","entry":"run:user:Steam","on":false}"#
+        );
+        assert_eq!(op.source(), None);
+    }
 
     /// The shapes `frontend/src/types.ts` mirrors, pinned here so a change
     /// on either side shows up as a failing test rather than a blank page.

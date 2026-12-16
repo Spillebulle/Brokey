@@ -1908,6 +1908,7 @@ mod tests {
                 | Op::ClearLeftovers { .. }
                 | Op::Restore { .. }
                 | Op::EmptyHolding { .. }
+                | Op::Startup { .. }
                 | Op::ForceRemove { .. } => {}
             }
             for step in [false, true]

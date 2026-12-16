@@ -417,6 +417,7 @@ impl Source for Fwupd {
             Op::ClearLeftovers { .. }
             | Op::Restore { .. }
             | Op::EmptyHolding { .. }
+            | Op::Startup { .. }
             | Op::ForceRemove { .. } => Ok(Vec::new()),
             Op::Install { .. } | Op::Remove { .. } => Err(err(
                 "Firmware is updated, not installed, and cannot be removed.",

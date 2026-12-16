@@ -1226,6 +1226,7 @@ impl Source for Aur {
             Op::ClearLeftovers { .. }
             | Op::Restore { .. }
             | Op::EmptyHolding { .. }
+            | Op::Startup { .. }
             | Op::ForceRemove { .. } => Ok(Vec::new()),
             Op::UpdateAll { .. } => self.update_all_steps(),
         }

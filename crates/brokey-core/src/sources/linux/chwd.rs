@@ -568,6 +568,7 @@ impl Source for Chwd {
             Op::ClearLeftovers { .. }
             | Op::Restore { .. }
             | Op::EmptyHolding { .. }
+            | Op::Startup { .. }
             | Op::ForceRemove { .. } => Ok(Vec::new()),
         }
     }

@@ -596,6 +596,7 @@ impl Source for Apt {
             Op::ClearLeftovers { .. }
             | Op::Restore { .. }
             | Op::EmptyHolding { .. }
+            | Op::Startup { .. }
             | Op::ForceRemove { .. } => Ok(Vec::new()),
         }
     }

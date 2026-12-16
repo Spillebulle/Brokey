@@ -453,6 +453,10 @@ fn every_op() -> Vec<Op> {
         Op::ForceRemove {
             package: reference(),
         },
+        Op::Startup {
+            entry: "run:user:Steam".into(),
+            on: false,
+        },
     ]
 }
 
@@ -841,6 +845,103 @@ fn everything_the_page_receives_matches_types_ts() {
             available: false,
             note: Some("Windows did not answer.".into()),
             features: Vec::new(),
+        },
+    );
+    let startup_entry = |locked: Option<&str>, system: bool| StartupEntry {
+        id: "run:user:Steam".into(),
+        name: "Steam".into(),
+        command: "\"C:\\Program Files\\Steam\\steam.exe\" -silent".into(),
+        kind: StartupKind::RunKey,
+        when: StartupWhen::SignIn,
+        scope: Scope::User,
+        on: locked.is_none(),
+        system,
+        locked: locked.map(String::from),
+        owner: (!system).then(|| StartupOwner {
+            package: reference(),
+            name: "Steam".into(),
+        }),
+        icon: (!system).then(|| Picture::File("/steam.png".into())),
+        publisher: (!system).then(|| "Valve Corporation".to_string()),
+        script: system.then(|| PathBuf::from("C:\\Windows\\logon.cmd")),
+    };
+    c.value(
+        "StartupReport",
+        &StartupReport {
+            available: true,
+            note: Some("Some entries could not be read.".into()),
+            entries: vec![
+                startup_entry(None, false),
+                startup_entry(Some("Windows needs this to start."), true),
+            ],
+            unreadable: vec!["HKLM Run".into()],
+        },
+    );
+    c.value(
+        "StartupReport",
+        &StartupReport {
+            available: false,
+            note: None,
+            entries: Vec::new(),
+            unreadable: Vec::new(),
+        },
+    );
+    for kind in [
+        StartupKind::RunKey,
+        StartupKind::RunOnce,
+        StartupKind::StartupFolder,
+        StartupKind::StoreApp,
+        StartupKind::Task,
+        StartupKind::Service,
+        StartupKind::CmdAutoRun,
+        StartupKind::PolicyScript,
+        StartupKind::Winlogon,
+        StartupKind::PowerShellProfile,
+        StartupKind::Autostart,
+        StartupKind::KdeScript,
+        StartupKind::UserUnit,
+        StartupKind::SystemUnit,
+        StartupKind::Timer,
+        StartupKind::ShellFile,
+        StartupKind::CronReboot,
+        StartupKind::RcLocal,
+    ] {
+        for when in [
+            StartupWhen::SignIn,
+            StartupWhen::Boot,
+            StartupWhen::ShellStart,
+        ] {
+            let mut e = startup_entry(None, false);
+            e.kind = kind;
+            e.when = when;
+            e.scope = Scope::Machine;
+            c.value("StartupEntry", &e);
+        }
+    }
+    c.value(
+        "StartupDetail",
+        &StartupDetail {
+            entry: startup_entry(None, false),
+            facts: vec![StartupFact {
+                label: "Program".into(),
+                value: "C:\\Program Files\\Steam\\steam.exe".into(),
+                copy: true,
+            }],
+            location: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run".into(),
+            open: Some(PathBuf::from("C:\\Program Files\\Steam")),
+            running: Some(true),
+            preview: Some("@echo off".into()),
+        },
+    );
+    c.value(
+        "StartupDetail",
+        &StartupDetail {
+            entry: startup_entry(None, false),
+            facts: Vec::new(),
+            location: String::new(),
+            open: None,
+            running: None,
+            preview: None,
         },
     );
     c.value("Query", &Query::new("steam"));

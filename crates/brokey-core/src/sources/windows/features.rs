@@ -719,6 +719,7 @@ impl Source for Features {
             | Op::ClearLeftovers { .. }
             | Op::Restore { .. }
             | Op::EmptyHolding { .. }
+            | Op::Startup { .. }
             | Op::ForceRemove { .. } => return Ok(Vec::new()),
         };
         let feature = self.find(&package.id)?;

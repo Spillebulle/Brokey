@@ -1048,6 +1048,7 @@ impl Source for Github {
             Op::ClearLeftovers { .. }
             | Op::Restore { .. }
             | Op::EmptyHolding { .. }
+            | Op::Startup { .. }
             | Op::ForceRemove { .. } => Ok(Vec::new()),
         }
     }
@@ -1114,6 +1115,7 @@ impl Source for Github {
             | Op::ClearLeftovers { .. }
             | Op::Restore { .. }
             | Op::EmptyHolding { .. }
+            | Op::Startup { .. }
             | Op::ForceRemove { .. } => Ok(()),
         };
         if let Err(e) = outcome {

@@ -212,7 +212,8 @@ export type Op =
   | { op: "clearleftovers"; scan: string; items: string[] }
   | { op: "restore"; holding: string }
   | { op: "emptyholding"; holding: string | null }
-  | { op: "forceremove"; package: PackageRef };
+  | { op: "forceremove"; package: PackageRef }
+  | { op: "startup"; entry: string; on: boolean };
 
 export interface Command {
   program: string;
@@ -383,6 +384,61 @@ export interface FeaturesReport {
   available: boolean;
   note: string | null;
   features: WindowsFeature[];
+}
+
+export type StartupKind =
+  | "run_key" | "run_once" | "startup_folder" | "store_app" | "task" | "service"
+  | "cmd_auto_run" | "policy_script" | "winlogon" | "power_shell_profile"
+  | "autostart" | "kde_script" | "user_unit" | "system_unit" | "timer"
+  | "shell_file" | "cron_reboot" | "rc_local";
+
+export type StartupWhen = "sign_in" | "boot" | "shell_start";
+
+export interface StartupOwner {
+  package: PackageRef;
+  name: string;
+}
+
+export interface StartupEntry {
+  /** Opaque and stable across reads; what the startup op carries. */
+  id: string;
+  name: string;
+  command: string;
+  kind: StartupKind;
+  when: StartupWhen;
+  scope: Scope;
+  on: boolean;
+  system: boolean;
+  /** The sentence for why it cannot be switched. */
+  locked: string | null;
+  owner: StartupOwner | null;
+  icon: Picture | null;
+  publisher: string | null;
+  /** The script file when the program is an interpreter. */
+  script: string | null;
+}
+
+/** What the Startup page draws. */
+export interface StartupReport {
+  available: boolean;
+  note: string | null;
+  entries: StartupEntry[];
+  unreadable: string[];
+}
+
+export interface StartupFact {
+  label: string;
+  value: string;
+  copy: boolean;
+}
+
+export interface StartupDetail {
+  entry: StartupEntry;
+  facts: StartupFact[];
+  location: string;
+  open: string | null;
+  running: boolean | null;
+  preview: string | null;
 }
 
 // ── What the commands exchange (brokey_core::Query, SearchResult, updates::UpdateList,
