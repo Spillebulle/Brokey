@@ -1,7 +1,7 @@
 use super::*;
 use crate::Platform;
-use crate::startup::pick;
 use crate::startup::view::FixtureStartupView;
+use crate::startup::{LinuxRoots, pick, read_linux};
 
 fn fixture() -> FixtureStartupView {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/startup/windows.json");
@@ -369,6 +369,370 @@ fn the_summary_names_the_entry() {
         ..plan
     };
     assert_eq!(summary(&other), None);
+}
+
+// ---------------------------------------------------------------------------
+// Linux
+
+fn tree(dir: &tempfile::TempDir) -> LinuxRoots {
+    LinuxRoots {
+        root: dir.path().to_path_buf(),
+        home: PathBuf::from("/home/user"),
+        desktop: vec!["KDE".into()],
+        plasma6: true,
+    }
+}
+
+fn write(dir: &tempfile::TempDir, logical: &str, text: &str) {
+    let path = dir.path().join(logical.trim_start_matches('/'));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn folder(dir: &tempfile::TempDir, logical: &str) -> Vec<(String, String)> {
+    let path = dir.path().join(logical.trim_start_matches('/'));
+    let mut out: Vec<(String, String)> = std::fs::read_dir(path)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| {
+                    (
+                        e.file_name().to_string_lossy().into_owned(),
+                        std::fs::read_to_string(e.path()).unwrap_or_default(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+fn linux_fresh(roots: &LinuxRoots) -> impl Fn(&str) -> crate::Result<Option<(Raw, StartupEntry)>> {
+    move |id| {
+        Ok(pick(
+            read_linux(roots, &mut Vec::new()),
+            id,
+            Platform::Linux,
+            Path::new("/"),
+        ))
+    }
+}
+
+/// Plan the switch and carry its one internal step out on the tree.
+fn switch_file(roots: &LinuxRoots, id: &str, on: bool) {
+    let steps = plan(id, on, &linux_fresh(roots)).unwrap();
+    assert!(!steps[0].needs_root);
+    let p: SwitchPayload = serde_json::from_str(&steps[0].command.args[0]).unwrap();
+    apply_linux(&p, roots, false, &mut FileWrite).unwrap();
+}
+
+const USER_DIR: &str = "/home/user/.config/autostart";
+
+#[test]
+fn the_override_round_trip_leaves_the_users_folder_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir,
+        "/etc/xdg/autostart/blueman.desktop",
+        "[Desktop Entry]\nName=Blueman\nExec=blueman-applet\n",
+    );
+    write(
+        &dir,
+        &format!("{USER_DIR}/mine.desktop"),
+        "[Desktop Entry]\nName=Mine\nExec=mine\n",
+    );
+    let roots = tree(&dir);
+    let before = folder(&dir, USER_DIR);
+    let id = entry_id(
+        StartupKind::Autostart,
+        &Location::File(PathBuf::from("/etc/xdg/autostart/blueman.desktop")),
+    );
+    switch_file(&roots, &id, false);
+    let (_, entry) = linux_fresh(&roots)(&id).unwrap().expect("still one entry");
+    assert!(!entry.on);
+    assert_eq!(folder(&dir, USER_DIR).len(), 2, "the override was written");
+    switch_file(&roots, &id, true);
+    assert_eq!(folder(&dir, USER_DIR), before);
+    let (_, entry) = linux_fresh(&roots)(&id).unwrap().unwrap();
+    assert!(entry.on);
+}
+
+#[test]
+fn an_override_the_user_changed_is_kept_and_only_unhidden() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir,
+        "/etc/xdg/autostart/a.desktop",
+        "[Desktop Entry]\nName=A\nExec=a\n",
+    );
+    let roots = tree(&dir);
+    let id = entry_id(
+        StartupKind::Autostart,
+        &Location::File(PathBuf::from("/etc/xdg/autostart/a.desktop")),
+    );
+    switch_file(&roots, &id, false);
+    let copy = dir.path().join("home/user/.config/autostart/a.desktop");
+    let changed = std::fs::read_to_string(&copy).unwrap() + "Comment=Mine now\n";
+    std::fs::write(&copy, &changed).unwrap();
+    switch_file(&roots, &id, true);
+    let text = std::fs::read_to_string(&copy).expect("the changed copy stays");
+    assert!(text.contains("Comment=Mine now"));
+    assert!(!text.contains("Hidden="));
+}
+
+#[test]
+fn the_users_own_file_has_hidden_set_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = format!("{USER_DIR}/mine.desktop");
+    write(&dir, &path, "[Desktop Entry]\nName=Mine\nExec=mine\n");
+    let roots = tree(&dir);
+    let id = entry_id(
+        StartupKind::Autostart,
+        &Location::File(PathBuf::from(&path)),
+    );
+    switch_file(&roots, &id, false);
+    let text = std::fs::read_to_string(dir.path().join(path.trim_start_matches('/'))).unwrap();
+    assert!(text.contains("Hidden=true"));
+    switch_file(&roots, &id, true);
+    let text = std::fs::read_to_string(dir.path().join(path.trim_start_matches('/'))).unwrap();
+    assert_eq!(text, "[Desktop Entry]\nName=Mine\nExec=mine\n");
+}
+
+#[test]
+fn an_autostart_switch_is_never_root_and_never_outside_the_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir,
+        "/etc/xdg/autostart/a.desktop",
+        "[Desktop Entry]\nName=A\nExec=a\n",
+    );
+    let roots = tree(&dir);
+    let a = payload(
+        StartupKind::Autostart,
+        Location::File(PathBuf::from("/etc/xdg/autostart/a.desktop")),
+        false,
+    );
+    assert!(check_linux(&a, &roots, true).is_err());
+    assert!(check_linux(&a, &roots, false).is_ok());
+    let outside = payload(
+        StartupKind::Autostart,
+        Location::File(PathBuf::from("/home/user/.bashrc")),
+        false,
+    );
+    assert!(check_linux(&outside, &roots, false).is_err());
+    let climbing = payload(
+        StartupKind::Autostart,
+        Location::File(PathBuf::from("/etc/xdg/autostart/../../passwd.desktop")),
+        false,
+    );
+    assert!(check_linux(&climbing, &roots, false).is_err());
+}
+
+fn unit(dir: &tempfile::TempDir, name: &str) {
+    write(
+        dir,
+        &format!("/usr/lib/systemd/system/{name}"),
+        "[Service]\nExecStart=/usr/bin/x\n[Install]\nWantedBy=multi-user.target\n",
+    );
+    write(
+        dir,
+        &format!("/etc/systemd/system/multi-user.target.wants/{name}"),
+        "link",
+    );
+}
+
+fn units_tree() -> (tempfile::TempDir, LinuxRoots) {
+    let dir = tempfile::tempdir().unwrap();
+    for name in [
+        "docker.service",
+        "NetworkManager.service",
+        "dep.service",
+        "orphan.service",
+    ] {
+        unit(&dir, name);
+    }
+    let roots = tree(&dir);
+    (dir, roots)
+}
+
+fn explicit(path: &Path) -> Option<bool> {
+    let p = path.to_string_lossy().replace('\\', "/");
+    match p.rsplit('/').next() {
+        Some("docker.service" | "NetworkManager.service") => Some(true),
+        Some("dep.service") => Some(false),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_system_unit_may_switch_only_when_installed_explicitly_and_not_denied() {
+    let (_dir, roots) = units_tree();
+    assert_eq!(unit_may_switch("docker.service", &roots, &explicit), Ok(()));
+    let err = unit_may_switch("NetworkManager.service", &roots, &explicit).unwrap_err();
+    assert!(err.contains("network"), "{err}");
+    let err = unit_may_switch("dep.service", &roots, &explicit).unwrap_err();
+    assert!(err.contains(crate::startup::classify::DEPENDENCY), "{err}");
+    let err = unit_may_switch("orphan.service", &roots, &explicit).unwrap_err();
+    assert!(
+        err.contains(crate::startup::classify::OWNER_UNKNOWN),
+        "{err}"
+    );
+    for bad in [
+        "/usr/lib/systemd/system/docker.service",
+        "--now",
+        "docker",
+        "../docker.service",
+        "-docker.service",
+        "absent.service",
+    ] {
+        assert!(
+            unit_may_switch(bad, &roots, &explicit).is_err(),
+            "{bad} refused"
+        );
+    }
+}
+
+#[test]
+fn the_planner_gives_systemctl_for_units() {
+    let (_dir, roots) = units_tree();
+    let fresh = move |id: &str| {
+        let mut raws = read_linux(&roots, &mut Vec::new());
+        fill_explicit(&mut raws, &explicit);
+        Ok(pick(raws, id, Platform::Linux, Path::new("/")))
+    };
+    let id = entry_id(
+        StartupKind::SystemUnit,
+        &Location::Unit {
+            name: "docker.service".into(),
+            user: false,
+        },
+    );
+    let steps = plan(&id, false, &fresh).unwrap();
+    assert_eq!(steps[0].command.program, "systemctl");
+    assert_eq!(steps[0].command.args, ["disable", "docker.service"]);
+    assert!(steps[0].needs_root);
+    let dep = entry_id(
+        StartupKind::SystemUnit,
+        &Location::Unit {
+            name: "dep.service".into(),
+            user: false,
+        },
+    );
+    assert_eq!(
+        plan(&dep, false, &fresh).unwrap_err().to_string(),
+        crate::startup::classify::DEPENDENCY
+    );
+}
+
+#[test]
+fn a_user_unit_is_a_session_step() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir,
+        "/home/user/.config/systemd/user/syncthing.service",
+        "[Service]\nExecStart=/usr/bin/syncthing\n[Install]\nWantedBy=default.target\n",
+    );
+    write(
+        &dir,
+        "/home/user/.config/systemd/user/default.target.wants/syncthing.service",
+        "link",
+    );
+    let roots = tree(&dir);
+    let id = entry_id(
+        StartupKind::UserUnit,
+        &Location::Unit {
+            name: "syncthing.service".into(),
+            user: true,
+        },
+    );
+    let steps = plan(&id, false, &linux_fresh(&roots)).unwrap();
+    assert_eq!(
+        steps[0].command.args,
+        ["--user", "disable", "syncthing.service"]
+    );
+    assert!(!steps[0].needs_root);
+}
+
+#[test]
+fn explicit_installs_are_read_from_pacman_and_apt() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir,
+        "/var/lib/pacman/local/docker-1-1/files",
+        "%FILES%\nusr/\nusr/lib/systemd/system/docker.service\n\n%BACKUP%\n",
+    );
+    write(
+        &dir,
+        "/var/lib/pacman/local/docker-1-1/desc",
+        "%NAME%\ndocker\n\n",
+    );
+    write(
+        &dir,
+        "/var/lib/pacman/local/dep-1-1/files",
+        "%FILES%\nusr/lib/systemd/system/dep.service\n",
+    );
+    write(
+        &dir,
+        "/var/lib/pacman/local/dep-1-1/desc",
+        "%NAME%\ndep\n\n%REASON%\n1\n\n",
+    );
+    let at = |p: &str| explicit_under(dir.path(), Path::new(p));
+    assert_eq!(at("/usr/lib/systemd/system/docker.service"), Some(true));
+    assert_eq!(at("/usr/lib/systemd/system/dep.service"), Some(false));
+    assert_eq!(at("/usr/lib/systemd/system/none.service"), None);
+
+    let apt = tempfile::tempdir().unwrap();
+    write(
+        &apt,
+        "/var/lib/dpkg/info/nginx-common.list",
+        "/lib/systemd/system/nginx.service\n",
+    );
+    // dpkg names a multi-arch package's list `libfoo:amd64.list`, a name
+    // NTFS cannot hold.
+    let list = if cfg!(unix) {
+        "/var/lib/dpkg/info/libfoo:amd64.list"
+    } else {
+        "/var/lib/dpkg/info/libfoo.list"
+    };
+    write(&apt, list, "/usr/lib/systemd/system/foo.service\n");
+    write(
+        &apt,
+        "/var/lib/apt/extended_states",
+        "Package: libfoo\nArchitecture: amd64\nAuto-Installed: 1\n\nPackage: nginx-common\nArchitecture: all\nAuto-Installed: 0\n",
+    );
+    let at = |p: &str| explicit_under(apt.path(), Path::new(p));
+    assert_eq!(at("/usr/lib/systemd/system/nginx.service"), Some(true));
+    assert_eq!(at("/usr/lib/systemd/system/foo.service"), Some(false));
+}
+
+#[test]
+fn the_record_adds_on_off_and_removes_on_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state/brokey/startup-off");
+    record_switch(&path, "system_unit:system\\a.service", false).unwrap();
+    record_switch(&path, "system_unit:system\\b.service", false).unwrap();
+    record_switch(&path, "system_unit:system\\a.service", false).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "system_unit:system\\b.service\nsystem_unit:system\\a.service\n"
+    );
+    record_switch(&path, "system_unit:system\\b.service", true).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "system_unit:system\\a.service\n"
+    );
+    record_switch(&path, "bad\nid", false).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "system_unit:system\\a.service\n"
+    );
+}
+
+#[test]
+fn the_record_lives_under_the_state_home() {
+    let path = crate::startup::switched_off_record_path(Path::new("/home/me"));
+    assert!(path.ends_with("brokey/startup-off"), "{}", path.display());
 }
 
 /// Switches one harmless `HKCU` Run entry off and on again on this machine,

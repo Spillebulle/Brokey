@@ -1255,7 +1255,6 @@ mod tests {
         assert!(events.contains("only ever runs as you"), "{events}");
     }
 
-    #[cfg(windows)]
     fn root_plan(program: &str, args: Vec<String>) -> Plan {
         Plan {
             id: "switch".to_string(),
@@ -1302,6 +1301,20 @@ mod tests {
             let err = allow::validate_with(&plan, &allowed())
                 .expect_err("the helper never switches Windows' own service");
             assert!(err.contains(why), "{name}: {err}");
+        }
+    }
+
+    /// The deny-list is refused whoever installed the unit.
+    #[cfg(unix)]
+    #[test]
+    fn the_helper_refuses_to_switch_network_manager() {
+        for args in [
+            ["disable", "NetworkManager.service"],
+            ["disable", "/etc/systemd/system/docker.service"],
+            ["disable", "--now"],
+        ] {
+            let plan = root_plan("systemctl", args.iter().map(|a| a.to_string()).collect());
+            assert!(allow::validate_with(&plan, &allowed()).is_err(), "{args:?}");
         }
     }
 }

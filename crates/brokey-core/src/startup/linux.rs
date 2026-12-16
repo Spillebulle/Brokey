@@ -989,6 +989,43 @@ mod tests {
         assert!(!raws[0].on);
     }
 
+    /// A user copy that says only `Hidden=false` still starts only where the
+    /// system file says, and is still a KDE script when the system file is.
+    #[test]
+    fn an_override_with_only_hidden_keeps_where_and_what_from_the_system_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let sys = dir.path().join("etc/xdg/autostart");
+        let user = dir.path().join("home/user/.config/autostart");
+        std::fs::create_dir_all(&sys).unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(
+            sys.join("gnome-only.desktop"),
+            "[Desktop Entry]\nName=Gnome only\nExec=g\nOnlyShowIn=GNOME;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            sys.join("not-kde.desktop"),
+            "[Desktop Entry]\nName=Not KDE\nExec=n\nNotShowIn=KDE;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            sys.join("script.desktop"),
+            "[Desktop Entry]\nName=Script\nExec=/x/s.sh\nX-KDE-AutostartScript=true\n",
+        )
+        .unwrap();
+        for name in ["gnome-only", "not-kde", "script"] {
+            std::fs::write(
+                user.join(format!("{name}.desktop")),
+                "[Desktop Entry]\nHidden=false\n",
+            )
+            .unwrap();
+        }
+        let (raws, _) = read(&bare_roots(&dir));
+        let names: Vec<_> = raws.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Script"], "only the script shows under KDE");
+        assert_eq!(raws[0].kind, StartupKind::KdeScript);
+    }
+
     /// An alias link in `/etc/systemd/system` is not a second entry. Needs
     /// real symlinks, so it runs on Linux only.
     #[cfg(unix)]

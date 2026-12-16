@@ -436,8 +436,13 @@ impl Runner {
                 return fail(message);
             }
         }
-        let message = crate::startup::switch::summary(plan)
+        #[allow(unused_mut)]
+        let mut message = crate::startup::switch::summary(plan)
             .unwrap_or_else(|| summary_with(&plan.ops, &self.scans));
+        #[cfg(unix)]
+        if let Some(note) = record_switches(&plan.ops) {
+            message = format!("{message} {note}");
+        }
         Outcome { ok: true, message }
     }
 
@@ -1300,6 +1305,28 @@ fn pkexec_refusal(stderr: &str) -> String {
         out.push('.');
     }
     out
+}
+
+/// Note in Brokey's record which startup entries a plan that ran through
+/// switched off, and forget those it switched on, so that a unit switched
+/// off stays on the Startup page. Written here, as the user, never by the
+/// helper. `Some` is the sentence for a record that could not be written.
+#[cfg(unix)]
+fn record_switches(ops: &[Op]) -> Option<String> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
+    let path = crate::startup::switched_off_record_path(&home);
+    for op in ops {
+        if let Op::Startup { entry, on } = op
+            && crate::startup::switch::record_switch(&path, entry, *on).is_err()
+        {
+            return Some(format!(
+                "Brokey could not note this in {}, so the entry may not be listed while it is \
+                 off.",
+                path.display()
+            ));
+        }
+    }
+    None
 }
 
 /// The final sentence for a plan that ran through: what was asked for, in

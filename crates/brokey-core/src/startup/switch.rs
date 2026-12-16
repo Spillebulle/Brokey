@@ -21,14 +21,23 @@
 //! - a service's start type between automatic and manual, as Administrator,
 //!   never for Windows' own service or a driver, with what it was kept in
 //!   `BrokeyStartWas` ([`service_change`]);
-//! - a Store app's startup task `State`, as the user.
+//! - a Store app's startup task `State`, as the user;
+//! - on Linux, an autostart file in the user's own folder, as the user.
 //!
-//! Linux entries are not switched yet.
+//! Linux units are commands: `systemctl --user` as the user, and
+//! `systemctl enable|disable` through the helper, whose closed list asks
+//! [`unit_may_switch`] the same question the page was drawn with.
 
+mod linux;
 #[cfg(windows)]
 mod live;
 #[cfg(test)]
 mod tests;
+
+pub use linux::{
+    FileWrite, apply_linux, check_linux, explicit_under, fill_explicit, is_unit_name,
+    record_switch, unit_may_switch,
+};
 
 use super::view::{
     RegValue, ServiceInfo, StartupFolder, StartupView, StoreTask, TaskInfo, VersionInfo,
@@ -104,6 +113,7 @@ pub fn plan(id: &str, on: bool, fresh: Fresh) -> crate::Result<Vec<Step>> {
         return Err(crate::Error::new(why));
     }
     let title = title(&entry.name, on);
+    let verb = if on { "enable" } else { "disable" };
     let step = match (&raw.kind, &raw.location) {
         (
             StartupKind::RunKey
@@ -113,9 +123,25 @@ pub fn plan(id: &str, on: bool, fresh: Fresh) -> crate::Result<Vec<Step>> {
             | StartupKind::Service,
             _,
         ) => internal_step(&raw, &entry, on, title, SourceKind::Arp),
+        (StartupKind::Autostart | StartupKind::KdeScript, Location::File(_)) => {
+            internal_step(&raw, &entry, on, title, linux_source())
+        }
+        (StartupKind::UserUnit, Location::Unit { name, user: true }) => {
+            command_step(title, &["--user", verb, name], false)
+        }
+        (StartupKind::SystemUnit | StartupKind::Timer, Location::Unit { name, user: false }) => {
+            command_step(title, &[verb, name], true)
+        }
         _ => return Err(crate::Error::new(NOT_SWITCHABLE)),
     };
     Ok(vec![step])
+}
+
+/// Steps need a source and a switch has none of its own. Nothing reads it
+/// for these steps: the closed list asks Brokey's own steps and `systemctl`
+/// their own questions whatever source they claim.
+fn linux_source() -> SourceKind {
+    SourceKind::Pacman
 }
 
 fn internal_step(
@@ -141,6 +167,21 @@ fn internal_step(
             cwd: None,
         },
         needs_root: needs_root(raw),
+        weight: 1,
+    }
+}
+
+fn command_step(title: String, args: &[&str], root: bool) -> Step {
+    Step {
+        source: linux_source(),
+        title,
+        command: Command {
+            program: "systemctl".to_string(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            env: Vec::new(),
+            cwd: None,
+        },
+        needs_root: root,
         weight: 1,
     }
 }
@@ -424,8 +465,8 @@ pub fn check_step(step: &Step) -> Result<(), String> {
     }
     #[cfg(unix)]
     {
-        let _ = (p, step.needs_root);
-        Err(NOT_SWITCHABLE.to_string())
+        let roots = super::LinuxRoots::live().ok_or_else(|| NO_HOME.to_string())?;
+        check_linux(&p, &roots, step.needs_root).map(|_| ())
     }
 }
 
@@ -443,8 +484,8 @@ pub fn run_step(step: &Step) -> Result<Option<String>, String> {
     }
     #[cfg(unix)]
     {
-        let _ = (p, step.needs_root);
-        Err(NOT_SWITCHABLE.to_string())
+        let roots = super::LinuxRoots::live().ok_or_else(|| NO_HOME.to_string())?;
+        linux::apply_linux(&p, &roots, step.needs_root, &mut FileWrite)
     }
 }
 
