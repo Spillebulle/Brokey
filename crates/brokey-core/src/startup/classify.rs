@@ -72,11 +72,14 @@ pub fn linux_system_own(raw: &Raw) -> bool {
     let Some(facts) = &raw.linux else {
         return false;
     };
-    if facts.preset_enabled || facts.global_user_unit {
+    let unit = matches!(
+        raw.kind,
+        StartupKind::UserUnit | StartupKind::SystemUnit | StartupKind::Timer
+    );
+    if unit && (facts.preset_enabled || facts.global_user_unit) {
         return true;
     }
     if facts.desktop_component {
-        let in_system_dir = |p: &Path| norm(&p.to_string_lossy()).starts_with("/etc/xdg/autostart");
         let path = match &raw.location {
             Location::File(path) => Some(path.as_path()),
             _ => facts.owning_file.as_deref(),
@@ -85,7 +88,6 @@ pub fn linux_system_own(raw: &Raw) -> bool {
             p.to_string_lossy()
                 .replace('\\', "/")
                 .starts_with("/etc/xdg/autostart")
-                || in_system_dir(p)
         });
     }
     false

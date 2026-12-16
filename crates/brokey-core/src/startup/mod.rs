@@ -191,17 +191,11 @@ pub fn expand(s: &str, env: &dyn Fn(&str) -> Option<String>) -> String {
 }
 
 /// Split a command line into program and arguments as Windows reads it: a
-/// quoted program, or an unquoted one that may hold spaces.
-pub fn split(command: &str) -> Option<(PathBuf, Vec<String>)> {
-    let exists = |p: &str| Path::new(p).is_file();
-    crate::sources::windows::arp::read_command_line(command, &exists)
+/// quoted program, or an unquoted one that may hold spaces. `exists` answers
+/// whether a path names a file, so this stays pure.
+pub fn split(command: &str, exists: &dyn Fn(&Path) -> bool) -> Option<(PathBuf, Vec<String>)> {
+    crate::sources::windows::arp::read_command_line(command, &|p| exists(Path::new(p)))
         .map(|(program, args)| (PathBuf::from(program), args))
-}
-
-fn system_root() -> PathBuf {
-    std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("C:\\Windows"))
 }
 
 /// Finds the installed application and icon an entry belongs to.
@@ -209,14 +203,19 @@ pub type Owners<'a> = &'a dyn Fn(&Raw) -> Option<(StartupOwner, Option<Picture>)
 
 /// Judge every raw entry and sort them by name, case-insensitively.
 /// `owners` finds the installed application and icon for an entry. On
-/// Windows "the system's own" is judged against `%SystemRoot%`.
-pub fn assemble(raws: Vec<Raw>, owners: Owners, platform: Platform) -> Vec<StartupEntry> {
-    let root = system_root();
+/// Windows "the system's own" is judged against `system_root`.
+pub fn assemble(
+    raws: Vec<Raw>,
+    owners: Owners,
+    platform: Platform,
+    system_root: &Path,
+) -> Vec<StartupEntry> {
+    let root = system_root;
     let mut entries: Vec<StartupEntry> = raws
         .iter()
         .map(|raw| {
             let system = match platform {
-                Platform::Windows => windows_own(raw, &root),
+                Platform::Windows => windows_own(raw, root),
                 Platform::Linux => linux_system_own(raw),
             };
             let (owner, icon) = match owners(raw) {
@@ -302,23 +301,23 @@ mod tests {
 
     #[test]
     fn a_quoted_command_splits_into_program_and_arguments() {
-        let (program, args) = split("\"C:\\Program Files\\X\\x.exe\" --tray").unwrap();
+        let (program, args) = split("\"C:\\Program Files\\X\\x.exe\" --tray", &|_| false).unwrap();
         assert_eq!(program, PathBuf::from("C:\\Program Files\\X\\x.exe"));
         assert_eq!(args, vec!["--tray"]);
     }
 
     #[test]
     fn an_unquoted_command_with_spaces_splits_at_the_exe() {
-        let (program, args) = split("C:\\Program Files\\X\\x.exe /min").unwrap();
+        let (program, args) = split("C:\\Program Files\\X\\x.exe /min", &|_| false).unwrap();
         assert_eq!(program, PathBuf::from("C:\\Program Files\\X\\x.exe"));
         assert_eq!(args, vec!["/min"]);
-        assert!(split("   ").is_none());
+        assert!(split("   ", &|_| false).is_none());
     }
 
     #[test]
     fn assemble_sorts_by_name_without_regard_to_case() {
         let raws = vec![raw("zoom"), raw("Alpha"), raw("beta")];
-        let entries = assemble(raws, &|_| None, Platform::Windows);
+        let entries = assemble(raws, &|_| None, Platform::Windows, Path::new("C:\\Windows"));
         let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["Alpha", "beta", "zoom"]);
     }
@@ -346,11 +345,52 @@ mod tests {
         };
         let owner_for = owner.clone();
         let owners = move |r: &Raw| (r.name == "Script").then(|| (owner_for.clone(), None));
-        let entries = assemble(vec![task, ps], &owners, Platform::Windows);
+        let entries = assemble(
+            vec![task, ps],
+            &owners,
+            Platform::Windows,
+            Path::new("C:\\Windows"),
+        );
         assert!(entries[0].system);
         assert!(entries[0].locked.is_some());
         assert_eq!(entries[1].script, Some(PathBuf::from("C:\\x\\a.ps1")));
         assert_eq!(entries[1].owner, Some(owner));
         assert!(entries[1].locked.is_none());
+    }
+
+    #[test]
+    fn the_system_root_is_the_one_given() {
+        let mut svc = Raw::new(
+            StartupKind::Service,
+            StartupWhen::Boot,
+            Scope::Machine,
+            "S",
+            "x",
+            Location::Service("S".into()),
+        );
+        svc.program = Some(PathBuf::from("D:\\Win\\System32\\x.exe"));
+        svc.signer = Some("CN=Microsoft Windows".into());
+        let on_d = assemble(
+            vec![svc.clone()],
+            &|_| None,
+            Platform::Windows,
+            Path::new("D:\\Win"),
+        );
+        assert!(on_d[0].system);
+        let on_c = assemble(
+            vec![svc],
+            &|_| None,
+            Platform::Windows,
+            Path::new("C:\\Windows"),
+        );
+        assert!(!on_c[0].system);
+    }
+
+    #[test]
+    fn split_asks_the_caller_whether_a_file_exists() {
+        let exists = |p: &Path| p == Path::new("D:\\My Apps\\run.exe");
+        let (program, args) = split("D:\\My Apps\\run /x", &exists).unwrap();
+        assert_eq!(program, PathBuf::from("D:\\My Apps\\run.exe"));
+        assert_eq!(args, vec!["/x"]);
     }
 }
