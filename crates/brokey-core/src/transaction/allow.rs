@@ -1670,19 +1670,48 @@ fn flatpak_remote_add(args: &[&str]) -> Result<(), String> {
 pub const SNAPD_APPARMOR_UNIT: &str = "snapd.apparmor.service";
 
 /// `systemctl enable --now snapd.socket` or `systemctl enable --now
-/// snapd.apparmor.service`, exactly, one unit each: setting snapd up is the
-/// only reason the helper touches a unit.
+/// snapd.apparmor.service`, exactly, one unit each, for setting snapd up;
+/// and `systemctl enable` or `disable` of one system unit the Startup page
+/// may switch, which [`systemctl_with`] asks of this machine.
 #[cfg(unix)]
 fn systemctl(args: &[&str]) -> Result<(), String> {
+    let roots = crate::startup::LinuxRoots {
+        root: std::path::PathBuf::from("/"),
+        // Only system units are asked about, so no one's home is read.
+        home: std::path::PathBuf::from("/nonexistent"),
+        desktop: Vec::new(),
+        plasma6: false,
+    };
+    systemctl_with(args, &roots, &|file| {
+        crate::startup::switch::explicit_under(&roots.root, file)
+    })
+}
+
+/// [`systemctl`], with the machine and the package database handed in.
+/// Switching a unit re-derives the deny-list, the system's own and whether
+/// its package was installed explicitly through
+/// [`crate::startup::switch::unit_may_switch`], the rule the page was drawn
+/// with; it never trusts the plan to have asked.
+#[cfg(unix)]
+pub fn systemctl_with(
+    args: &[&str],
+    roots: &crate::startup::LinuxRoots,
+    explicit: &dyn Fn(&Path) -> Option<bool>,
+) -> Result<(), String> {
     match args {
         ["enable", "--now", unit] if [SNAPD_SOCKET_UNIT, SNAPD_APPARMOR_UNIT].contains(unit) => {
             Ok(())
         }
-        _ => Err(format!(
-            "systemctl may only run enable --now {SNAPD_SOCKET_UNIT} or {SNAPD_APPARMOR_UNIT}."
-        )),
+        ["enable" | "disable", unit] if crate::startup::switch::is_unit_name(unit) => {
+            crate::startup::switch::unit_may_switch(unit, roots, explicit)
+        }
+        _ => Err(SYSTEMCTL_ONLY.to_string()),
     }
 }
+
+#[cfg(unix)]
+const SYSTEMCTL_ONLY: &str = "systemctl may only run enable --now snapd.socket or \
+                              snapd.apparmor.service, or enable or disable one unit by name.";
 
 /// `ln -sfn /var/lib/snapd/snap /snap`, exactly: the link classic snaps
 /// need on a distribution that mounts snaps elsewhere.
@@ -1878,6 +1907,79 @@ fn list(words: &[&str]) -> String {
 mod tests {
     use super::*;
     use crate::model::SourceKind;
+
+    /// A machine with four enabled system units and what pacman says of
+    /// each: docker and NetworkManager installed explicitly, one pulled in
+    /// as a dependency, one nobody owns.
+    fn unit_machine() -> (tempfile::TempDir, crate::startup::LinuxRoots) {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "docker.service",
+            "NetworkManager.service",
+            "dep.service",
+            "orphan.service",
+        ] {
+            let lib = dir.path().join("usr/lib/systemd/system");
+            let wants = dir
+                .path()
+                .join("etc/systemd/system/multi-user.target.wants");
+            std::fs::create_dir_all(&lib).unwrap();
+            std::fs::create_dir_all(&wants).unwrap();
+            std::fs::write(
+                lib.join(name),
+                "[Service]\nExecStart=/usr/bin/x\n[Install]\nWantedBy=multi-user.target\n",
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(format!("/usr/lib/systemd/system/{name}"), wants.join(name))
+                .unwrap();
+        }
+        let roots = crate::startup::LinuxRoots {
+            root: dir.path().to_path_buf(),
+            home: PathBuf::from("/nonexistent"),
+            desktop: Vec::new(),
+            plasma6: false,
+        };
+        (dir, roots)
+    }
+
+    fn unit_explicit(file: &Path) -> Option<bool> {
+        match file.file_name()?.to_str()? {
+            "docker.service" | "NetworkManager.service" => Some(true),
+            "dep.service" => Some(false),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn systemctl_switches_only_a_unit_the_user_installed_and_not_the_deny_list() {
+        let (_dir, roots) = unit_machine();
+        let ask = |args: &[&str]| systemctl_with(args, &roots, &unit_explicit);
+        assert_eq!(ask(&["disable", "docker.service"]), Ok(()));
+        assert_eq!(ask(&["enable", "docker.service"]), Ok(()));
+        assert!(ask(&["disable", "NetworkManager.service"]).is_err());
+        assert!(ask(&["disable", "dep.service"]).is_err());
+        assert!(ask(&["disable", "orphan.service"]).is_err());
+        for args in [
+            vec!["disable", "/usr/lib/systemd/system/docker.service"],
+            vec!["disable", "--now", "docker.service"],
+            vec!["disable", "--now"],
+            vec!["mask", "docker.service"],
+            vec!["disable", "docker.service", "dep.service"],
+        ] {
+            assert_eq!(ask(&args), Err(SYSTEMCTL_ONLY.to_string()), "{args:?}");
+        }
+        // The snapd forms stay as they were.
+        assert_eq!(ask(&["enable", "--now", "snapd.socket"]), Ok(()));
+        assert_eq!(ask(&["enable", "--now", "snapd.apparmor.service"]), Ok(()));
+    }
+
+    /// Through the whole closed list on this machine: the deny-list is
+    /// refused whoever installed it, whatever this machine has.
+    #[test]
+    fn the_closed_list_refuses_switching_network_manager() {
+        let err = refused("systemctl", &["disable", "NetworkManager.service"]);
+        assert!(err.contains("NetworkManager.service"), "{err}");
+    }
 
     fn step(program: &str, args: &[&str]) -> Step {
         Step {
@@ -2148,12 +2250,7 @@ mod tests {
             vec![],
         ] {
             let err = refused("systemctl", &args);
-            assert!(
-                err.ends_with(
-                    "systemctl may only run enable --now snapd.socket or snapd.apparmor.service."
-                ),
-                "{err}"
-            );
+            assert!(err.ends_with(SYSTEMCTL_ONLY), "{err}");
         }
 
         for args in [

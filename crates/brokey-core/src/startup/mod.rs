@@ -12,6 +12,7 @@ pub mod desktop;
 pub mod linux;
 pub mod report;
 pub mod scripts;
+pub mod switch;
 pub mod units;
 pub mod view;
 pub mod windows;
@@ -20,10 +21,11 @@ use crate::cleanup::view::Hive;
 use crate::{
     Picture, Platform, Scope, StartupEntry, StartupFact, StartupKind, StartupOwner, StartupWhen,
 };
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub use classify::{linux_system_own, locked, windows_own};
-pub use desktop::{hidden_override, is_brokey_override};
+pub use desktop::{hidden_override, is_brokey_override, set_hidden};
 pub use linux::{LinuxRoots, read_linux};
 pub use scripts::{preview, script_of};
 pub use view::{FixtureStartupView, StartupView};
@@ -56,8 +58,10 @@ pub struct LinuxFacts {
     pub icon: Option<String>,
 }
 
-/// Where an entry is registered.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where an entry is registered. Serialised only inside a switch's own
+/// step, which the closed list checks against the machine again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Location {
     Registry {
         hive: Hive,
@@ -295,6 +299,12 @@ pub fn assemble(
             .then_with(|| a.id.cmp(&b.id))
     });
     entries
+}
+
+/// The kind an id names, from the word before its first colon.
+pub fn kind_of(id: &str) -> Option<StartupKind> {
+    let word = id.split_once(':')?.0;
+    serde_json::from_value(serde_json::Value::String(word.to_string())).ok()
 }
 
 #[cfg(test)]

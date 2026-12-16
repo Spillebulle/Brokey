@@ -146,6 +146,52 @@ pub fn hidden_override(system_entry: &str) -> String {
     out
 }
 
+/// The keys a user copy takes from the system file when it does not set
+/// them itself.
+const INHERITED: [&str; 3] = ["OnlyShowIn", "NotShowIn", "X-KDE-AutostartScript"];
+
+/// The user's own file with `Hidden=true` set, or with `Hidden` removed
+/// (and a GNOME `X-GNOME-Autostart-enabled=false`, which also means off) so
+/// that it starts again. Nothing else is changed.
+pub fn set_hidden(text: &str, hidden: bool) -> String {
+    let text = text.trim_start_matches('\u{feff}');
+    let mut out = String::new();
+    let mut in_main = false;
+    let mut inserted = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_main = trimmed == "[Desktop Entry]";
+            out.push_str(line);
+            out.push('\n');
+            if in_main && hidden && !inserted {
+                out.push_str("Hidden=true\n");
+                inserted = true;
+            }
+            continue;
+        }
+        if in_main {
+            let pair = trimmed.split_once('=').map(|(k, v)| (k.trim(), v.trim()));
+            let drop = match pair {
+                Some(("Hidden", _)) => true,
+                Some(("X-GNOME-Autostart-enabled", v)) => {
+                    !hidden && v.eq_ignore_ascii_case("false")
+                }
+                _ => false,
+            };
+            if drop {
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if hidden && !inserted {
+        out = format!("[Desktop Entry]\nHidden=true\n{out}");
+    }
+    out
+}
+
 /// Whether a file is a copy Brokey wrote with [`hidden_override`].
 pub fn is_brokey_override(text: &str) -> bool {
     Desktop::parse(text).flag(OVERRIDE_KEY) == Some(true)
@@ -177,11 +223,23 @@ pub(super) fn read_autostart(fs: &Fs, out: &mut Vec<Raw>) {
         let Some(effective) = user_text.as_deref().or(system_text.as_deref()) else {
             continue;
         };
-        let entry = Desktop::parse(effective);
+        let system = system_text.as_deref().map(Desktop::parse);
+        // A user copy that leaves out where it starts, or that it is a KDE
+        // script, still starts where and as the system file says: the copy
+        // may carry only `Hidden`.
+        let mut entry = Desktop::parse(effective);
+        if let Some(system) = &system {
+            for key in INHERITED {
+                if entry.get(key).is_none()
+                    && let Some(value) = system.get(key)
+                {
+                    entry.keys.push((key.to_string(), value.to_string()));
+                }
+            }
+        }
         if !entry.shows_in(&fs.roots.desktop) {
             continue;
         }
-        let system = system_text.as_deref().map(Desktop::parse);
         let (path, scope) = match &user_text {
             Some(text) if system_text.is_some() && is_brokey_override(text) => {
                 (system_path.clone(), Scope::Machine)
@@ -282,6 +340,17 @@ mod tests {
         // Desktops are colon lists; the caller splits them.
         assert!(only.shows_in(&["ubuntu".to_string(), "GNOME".to_string()]));
         assert!(Desktop::parse("[Desktop Entry]\n").shows_in(&[]));
+    }
+
+    #[test]
+    fn set_hidden_sets_and_removes_only_hidden() {
+        let mine = "[Desktop Entry]\nName=Mine\nExec=mine\n\n[Desktop Action a]\nHidden=true\n";
+        let off = set_hidden(mine, true);
+        assert!(!Desktop::parse(&off).is_on());
+        assert!(!is_brokey_override(&off));
+        assert_eq!(set_hidden(&off, false), mine);
+        let gnome_off = "[Desktop Entry]\nName=G\nX-GNOME-Autostart-enabled=false\n";
+        assert!(Desktop::parse(&set_hidden(gnome_off, false)).is_on());
     }
 
     #[test]

@@ -89,6 +89,10 @@ pub fn build_in(store: &Store, ops: &[Op], planning: &Planning) -> Result<Plan> 
     if ops.len() > 1 && ops.iter().any(|op| matches!(op, Op::ClearLeftovers { .. })) {
         return Err(crate::Error::new(cleanup::CLEAR_ALONE));
     }
+    // A switch is read again after it runs, so it is a plan of its own.
+    if ops.len() > 1 && ops.iter().any(|op| matches!(op, Op::Startup { .. })) {
+        return Err(crate::Error::new(crate::startup::switch::STARTUP_ALONE));
+    }
     let mut gatherer = Gatherer {
         store,
         planning,
@@ -143,10 +147,11 @@ impl Gatherer<'_> {
                 Some(cleanup::empty(holding.as_deref(), self.planning)?)
             }
             Op::ForceRemove { package } => Some(cleanup::force(package, self.planning)?),
-            Op::Startup { .. } => {
-                return Err(crate::Error::new(
-                    "Switching startup entries is not available yet.",
-                ));
+            Op::Startup { entry, on } => {
+                let store = self.store;
+                Some(crate::startup::switch::plan(entry, *on, &|id| {
+                    store.startup_entry(id).map(Some)
+                })?)
             }
             _ => None,
         };
@@ -1088,6 +1093,34 @@ mod tests {
 
     fn args(step: &Step) -> Vec<&str> {
         step.command.args.iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn a_startup_switch_is_a_plan_of_its_own() {
+        let store = store(vec![fake(SourceKind::Pacman, pacman_steps)]);
+        let ops = [
+            Op::Startup {
+                entry: "run_key:hkcu\\x\\y".into(),
+                on: false,
+            },
+            install(SourceKind::Pacman, "steam"),
+        ];
+        let err = build(&store, &ops).unwrap_err();
+        assert_eq!(err.to_string(), crate::startup::switch::STARTUP_ALONE);
+    }
+
+    /// An id that names nothing on this machine is read again and found
+    /// gone: the planner says the list changed and builds nothing. Reads
+    /// this machine, and only reads it.
+    #[test]
+    fn a_startup_switch_for_an_entry_that_is_gone_says_the_list_changed() {
+        let store = store(Vec::new());
+        let ops = [Op::Startup {
+            entry: "run_key:hkcu\\software\\microsoft\\windows\\currentversion\\run\\brokey test entry that is not there".into(),
+            on: false,
+        }];
+        let err = build(&store, &ops).unwrap_err();
+        assert_eq!(err.to_string(), crate::startup::switch::CHANGED);
     }
 
     #[test]

@@ -436,10 +436,14 @@ impl Runner {
                 return fail(message);
             }
         }
-        Outcome {
-            ok: true,
-            message: summary_with(&plan.ops, &self.scans),
-        }
+        let message = crate::startup::switch::summary(plan)
+            .unwrap_or_else(|| summary_with(&plan.ops, &self.scans));
+        #[cfg(unix)]
+        let message = match record_switches(&plan.ops) {
+            Some(note) => format!("{message} {note}"),
+            None => message,
+        };
+        Outcome { ok: true, message }
     }
 
     /// One session step, as the user, with the user's environment plus the
@@ -1303,6 +1307,28 @@ fn pkexec_refusal(stderr: &str) -> String {
     out
 }
 
+/// Note in Brokey's record which startup entries a plan that ran through
+/// switched off, and forget those it switched on, so that a unit switched
+/// off stays on the Startup page. Written here, as the user, never by the
+/// helper. `Some` is the sentence for a record that could not be written.
+#[cfg(unix)]
+fn record_switches(ops: &[Op]) -> Option<String> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
+    let path = crate::startup::report::switched_off_record_path(&home);
+    for op in ops {
+        if let Op::Startup { entry, on } = op
+            && crate::startup::switch::record_switch(&path, entry, *on).is_err()
+        {
+            return Some(format!(
+                "Brokey could not note this in {}, so the entry may not be listed while it is \
+                 off.",
+                path.display()
+            ));
+        }
+    }
+    None
+}
+
 /// The final sentence for a plan that ran through: what was asked for, in
 /// the past tense.
 pub fn summary(ops: &[Op]) -> String {
@@ -1337,6 +1363,8 @@ pub fn summary_with(ops: &[Op], scans: &Scans) -> String {
                 };
             }
             Op::Restore { .. } => return "Restored the cleared items.".to_string(),
+            Op::Startup { on: true, .. } => return "Switched the entry on.".to_string(),
+            Op::Startup { on: false, .. } => return "Switched the entry off.".to_string(),
             Op::EmptyHolding { .. } => return "Emptied the holding area.".to_string(),
             Op::ForceRemove { package } => {
                 // A forced removal removes nothing itself: its scan lists
@@ -1487,6 +1515,13 @@ mod tests {
         assert_eq!(
             one(Op::EmptyHolding { holding: None }),
             "Emptied the holding area."
+        );
+        assert_eq!(
+            one(Op::Startup {
+                entry: "e".into(),
+                on: false
+            }),
+            "Switched the entry off."
         );
         assert_eq!(
             one(Op::ForceRemove {

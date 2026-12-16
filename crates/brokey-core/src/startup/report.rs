@@ -467,7 +467,15 @@ pub fn windows_entry(
     view: &dyn StartupView,
     id: &str,
 ) -> Result<(Raw, StartupEntry)> {
-    windows_pairs(store, view, false, Some(id), &mut Vec::new())
+    // The planner needs the entry and how it is judged, not who owns it,
+    // so only the id's kind is read and no source is asked.
+    let _ = store;
+    let focused = super::switch::Focused::new(view, super::kind_of(id));
+    let mut raws = read_windows(&focused, &mut Vec::new());
+    raws.retain(|r| entry_id(r.kind, &r.location) == id);
+    let root = system_root(view, &mut Vec::new());
+    let unowned = vec![Vec::new(); raws.len()];
+    judge(raws, &unowned, None, Platform::Windows, &root)
         .into_iter()
         .find(|(_, e)| e.id == id)
         .ok_or_else(|| Error::new(CHANGED))
