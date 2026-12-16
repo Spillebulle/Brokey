@@ -194,6 +194,12 @@ fn read_scope(fs: &Fs, user: bool, out: &mut Vec<Raw>) {
                 continue;
             }
             let path = j(dir, &name);
+            // An alias (`dbus-org.freedesktop.NetworkManager.service` ->
+            // `NetworkManager.service`) is the same unit under another name,
+            // not a unit of its own.
+            if fs.is_alias(&path, &name) {
+                continue;
+            }
             let cand = cands.entry(name).or_default();
             if fs.is_mask(&path) {
                 cand.masked = true;

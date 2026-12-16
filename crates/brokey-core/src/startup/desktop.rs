@@ -189,8 +189,17 @@ pub(super) fn read_autostart(fs: &Fs, out: &mut Vec<Raw>) {
             Some(_) => (user_path, Scope::User),
             None => (system_path.clone(), Scope::Machine),
         };
-        let script = entry.flag("X-KDE-AutostartScript") == Some(true);
+        // An override that carries only `Hidden=true` has no name or command
+        // of its own, so the system file's are used.
+        let pick = |key: &str| {
+            entry
+                .get(key)
+                .or_else(|| system.as_ref().and_then(|s| s.get(key)))
+        };
         let stem = name.trim_end_matches(".desktop");
+        let name_text = pick("Name").unwrap_or(stem);
+        let exec_text = pick("Exec").unwrap_or("");
+        let script = entry.flag("X-KDE-AutostartScript") == Some(true);
         let mut raw = Raw::new(
             if script {
                 StartupKind::KdeScript
@@ -199,8 +208,8 @@ pub(super) fn read_autostart(fs: &Fs, out: &mut Vec<Raw>) {
             },
             StartupWhen::SignIn,
             scope,
-            entry.get("Name").unwrap_or(stem),
-            entry.get("Exec").unwrap_or(""),
+            name_text,
+            exec_text,
             Location::File(PathBuf::from(&path)),
         );
         raw.on = entry.is_on();
@@ -217,7 +226,7 @@ pub(super) fn read_autostart(fs: &Fs, out: &mut Vec<Raw>) {
                 copy: false,
             });
         }
-        set_program(fs, &mut raw, entry.get("Exec").unwrap_or(""));
+        set_program(fs, &mut raw, exec_text);
         out.push(raw);
     }
 }

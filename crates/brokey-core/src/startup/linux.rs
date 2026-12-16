@@ -83,6 +83,9 @@ pub fn plasma6_under(root: &Path) -> bool {
     })
 }
 
+/// No file Brokey reads is read past this: a script's preview is 40 lines.
+const MAX_READ: u64 = 64 * 1024;
+
 /// Join logical path pieces with `/`, whatever OS this runs on.
 pub(super) fn j(dir: &str, name: &str) -> String {
     format!("{}/{name}", dir.trim_end_matches('/'))
@@ -125,8 +128,27 @@ impl<'a> Fs<'a> {
     /// The text of a file, or `None` when there is none. A file that exists
     /// and cannot be read is noted, so it is counted and not skipped.
     pub fn read(&self, logical: &str) -> Option<String> {
-        match std::fs::read(self.real(logical)) {
-            Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        use std::io::Read;
+        let path = self.real(logical);
+        match std::fs::metadata(&path) {
+            Ok(meta) if !meta.is_file() => {
+                // A folder where a file should be is counted. A FIFO or a
+                // device is never opened: reading it could block.
+                if meta.is_dir() {
+                    self.note(format!("{logical} could not be read."));
+                }
+                return None;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return None,
+            Err(_) => {
+                self.note(format!("{logical} could not be read."));
+                return None;
+            }
+        }
+        let mut bytes = Vec::new();
+        match std::fs::File::open(&path).and_then(|f| f.take(MAX_READ).read_to_end(&mut bytes)) {
+            Ok(_) => Some(String::from_utf8_lossy(&bytes).into_owned()),
             Err(e) if e.kind() == ErrorKind::NotFound => None,
             Err(_) => {
                 self.note(format!("{logical} could not be read."));
@@ -160,6 +182,20 @@ impl<'a> Fs<'a> {
 
     pub fn is_file(&self, logical: &str) -> bool {
         std::fs::metadata(self.real(logical)).is_ok_and(|m| m.is_file())
+    }
+
+    /// A link whose target has another file name: an alias of that unit. A
+    /// link to `/dev/null` is a mask, not an alias. Links that keep the name
+    /// (`/etc/.../x.service` -> `/usr/lib/.../x.service`) are the unit itself.
+    pub fn is_alias(&self, logical: &str, name: &str) -> bool {
+        let path = self.real(logical);
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) {
+            return false;
+        }
+        std::fs::read_link(&path).is_ok_and(|target| {
+            let target = target.to_string_lossy().replace('\\', "/");
+            !target.ends_with("/dev/null") && target.rsplit('/').next() != Some(name)
+        })
     }
 
     /// What `systemctl mask` leaves: a link to `/dev/null`. An empty regular
@@ -922,6 +958,102 @@ mod tests {
         assert!(!plasma6_under(dir.path()));
         std::fs::write(dir.path().join("usr/lib/libplasma.so.6.2.1"), "").unwrap();
         assert!(plasma6_under(dir.path()));
+    }
+
+    fn bare_roots(dir: &tempfile::TempDir) -> LinuxRoots {
+        LinuxRoots {
+            root: dir.path().to_path_buf(),
+            home: PathBuf::from("/home/user"),
+            desktop: vec!["KDE".into()],
+            plasma6: false,
+        }
+    }
+
+    #[test]
+    fn an_override_with_only_hidden_takes_name_and_command_from_the_system_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let sys = dir.path().join("etc/xdg/autostart");
+        let user = dir.path().join("home/user/.config/autostart");
+        std::fs::create_dir_all(&sys).unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(
+            sys.join("a.desktop"),
+            "[Desktop Entry]\nName=Alpha\nExec=alpha --tray\n",
+        )
+        .unwrap();
+        std::fs::write(user.join("a.desktop"), "[Desktop Entry]\nHidden=true\n").unwrap();
+        let (raws, _) = read(&bare_roots(&dir));
+        assert_eq!(raws.len(), 1);
+        assert_eq!(raws[0].name, "Alpha");
+        assert_eq!(raws[0].command, "alpha --tray");
+        assert!(!raws[0].on);
+    }
+
+    /// An alias link in `/etc/systemd/system` is not a second entry. Needs
+    /// real symlinks, so it runs on Linux only.
+    #[cfg(unix)]
+    #[test]
+    fn an_alias_symlink_is_not_a_unit_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("usr/lib/systemd/system");
+        let etc = dir.path().join("etc/systemd/system");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::create_dir_all(etc.join("multi-user.target.wants")).unwrap();
+        std::fs::write(
+            lib.join("NetworkManager.service"),
+            "[Service]\nExecStart=/usr/bin/nm\n[Install]\nWantedBy=multi-user.target\n",
+        )
+        .unwrap();
+        let target = lib.join("NetworkManager.service");
+        std::os::unix::fs::symlink(
+            &target,
+            etc.join("dbus-org.freedesktop.NetworkManager.service"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            &target,
+            etc.join("multi-user.target.wants/NetworkManager.service"),
+        )
+        .unwrap();
+        // A link that keeps its name is the unit itself.
+        std::os::unix::fs::symlink(&target, etc.join("NetworkManager.service")).unwrap();
+        let (raws, _) = read(&bare_roots(&dir));
+        let names: Vec<_> = raws.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["NetworkManager"]);
+        assert!(raws[0].on);
+    }
+
+    #[test]
+    fn a_big_file_is_read_only_as_far_as_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("big"), vec![b'a'; 200_000]).unwrap();
+        let roots = LinuxRoots {
+            root: dir.path().to_path_buf(),
+            home: PathBuf::from("/home/user"),
+            desktop: vec![],
+            plasma6: false,
+        };
+        let fs = Fs::new(&roots);
+        assert_eq!(fs.read("/big").unwrap().len(), 64 * 1024);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_never_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        unsafe extern "C" {
+            fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32;
+        }
+        assert_eq!(unsafe { mkfifo(c.as_ptr(), 0o600) }, 0);
+        let roots = LinuxRoots {
+            root: dir.path().to_path_buf(),
+            home: PathBuf::from("/home/user"),
+            desktop: vec![],
+            plasma6: false,
+        };
+        assert!(Fs::new(&roots).read("/pipe").is_none());
     }
 
     #[test]
