@@ -238,6 +238,13 @@ These were decided before the first line and are not re-litigated in a fix:
   `logic::start` hands every one of them to `explorer.exe`, so the
   application starts at the user's level even from an elevated Brokey:
   never `ShellExecuteW` here, which would carry Brokey's elevation along.
+  **The second process started outside the Runner is showing a startup
+  entry's folder** (`commands::logic::startup_reveal`), under the same rules:
+  it changes nothing, is never elevated, and the folder is worked out from the
+  entry read again by id (`Store::startup_detail`'s `open`), never from a path
+  the page sends. On Windows it is `explorer.exe /select,<path>` at the user's
+  level, never `ShellExecuteW` and never `runas`; on Linux `gio open` on the
+  folder, as the user.
 - **Grouping is a pure function** of `Vec<Package>` (`group.rs`). Adding a
   heuristic means adding a fixture where it fires and one where it must not.
 - **No partial upgrade on Arch presented as safe.** See `docs/architecture.md`.

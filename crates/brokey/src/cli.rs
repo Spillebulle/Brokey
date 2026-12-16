@@ -38,6 +38,9 @@ Commands:
   features [--all]
       Windows optional features and whether each is on. Only the
       well-known ones unless --all is given. Windows only.
+  startup [--all]
+      Everything that starts by itself, and whether each is on. The
+      system's own entries only with --all.
   leftovers <source>:<id>
       What a scan would offer to clear after this installed application is
       removed, and what it would keep. The application is not removed and
@@ -85,6 +88,7 @@ pub fn run(args: &[String]) -> i32 {
         "plan" => plan(rest),
         "drivers" => drivers(rest),
         "features" => features(rest),
+        "startup" => startup(rest),
         "self-update" => self_update(rest),
         "open" => open(rest),
         "leftovers" => leftovers(rest),
@@ -887,6 +891,76 @@ fn features(args: &[String]) -> i32 {
     0
 }
 
+// --------------------------------------------------------------- startup
+
+/// `startup [--all]`: whether the system's own entries are listed too.
+pub fn parse_startup(args: &[String]) -> Result<bool, String> {
+    match args {
+        [] => Ok(false),
+        [flag] if flag == "--all" => Ok(true),
+        _ => Err("startup takes only --all.".to_string()),
+    }
+}
+
+/// One line: `on|off  <name>  <kind>  <owner or program>`, then `locked`.
+pub fn startup_line(entry: &brokey_core::StartupEntry) -> String {
+    let kind = serde_json::to_value(entry.kind)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let who = match (&entry.owner, entry.publisher.as_deref()) {
+        (Some(owner), _) => owner.name.clone(),
+        (None, _) => entry
+            .script
+            .as_ref()
+            .map(|s| s.display().to_string())
+            .unwrap_or_else(|| entry.command.clone()),
+    };
+    let lock = if entry.locked.is_some() {
+        "  locked"
+    } else {
+        ""
+    };
+    format!(
+        "{}  {}  {kind}  {who}{lock}",
+        if entry.on { "on " } else { "off" },
+        entry.name
+    )
+}
+
+fn startup(args: &[String]) -> i32 {
+    let all = match parse_startup(args) {
+        Ok(all) => all,
+        Err(e) => return usage_error(&e),
+    };
+    let store = Store::detect();
+    let report = store.startup(all);
+    if !report.available {
+        eprintln!(
+            "{}",
+            sentence(
+                report
+                    .note
+                    .as_deref()
+                    .unwrap_or("What starts by itself could not be read.")
+            )
+        );
+        return 1;
+    }
+    for entry in &report.entries {
+        println!("{}", startup_line(entry));
+    }
+    println!(
+        "{} {}.",
+        report.entries.len(),
+        plural(report.entries.len(), "entry", "entries")
+    );
+    for place in &report.unreadable {
+        println!("{}", sentence(place));
+    }
+    0
+}
+
 // ----------------------------------------------------------- self-update
 
 fn self_update(args: &[String]) -> i32 {
@@ -1471,6 +1545,7 @@ Note: Flatpak is not installed. It is installed and Flathub is added.
         assert_eq!(run(&args(&["search"])), 2);
         assert_eq!(run(&args(&["plan", "install", "nonsense"])), 2);
         assert_eq!(run(&args(&["sources", "extra"])), 2);
+        assert_eq!(run(&args(&["startup", "x"])), 2);
         // These detect the store, which on this branch is instant and
         // answers with nothing; they still complete.
         assert_eq!(run(&args(&["sources"])), 0);
@@ -1483,6 +1558,42 @@ Note: Flatpak is not installed. It is installed and Flathub is added.
         #[cfg(windows)]
         assert_eq!(run(&args(&["plan", "install", "pacman:steam"])), 1);
         assert_eq!(run(&args(&["self-update"])), 0);
+    }
+
+    #[test]
+    fn startup_takes_only_all() {
+        assert_eq!(parse_startup(&args(&[])), Ok(false));
+        assert_eq!(parse_startup(&args(&["--all"])), Ok(true));
+        assert!(parse_startup(&args(&["x"])).is_err());
+        assert!(parse_startup(&args(&["--all", "--all"])).is_err());
+        assert!(USAGE.contains("startup [--all]"));
+    }
+
+    #[test]
+    fn the_startup_line_says_state_name_kind_and_who() {
+        let entry = |on: bool, locked: bool| brokey_core::StartupEntry {
+            id: "run:user:Steam".into(),
+            name: "Steam".into(),
+            command: "C:\\Steam\\steam.exe -silent".into(),
+            kind: brokey_core::StartupKind::RunKey,
+            when: brokey_core::StartupWhen::SignIn,
+            scope: brokey_core::Scope::User,
+            on,
+            system: false,
+            locked: locked.then(|| "Windows keeps this one.".to_string()),
+            owner: None,
+            icon: None,
+            publisher: None,
+            script: None,
+        };
+        let line = startup_line(&entry(true, false));
+        assert!(line.starts_with("on   Steam"), "{line}");
+        assert!(
+            line.contains("run_key") && line.contains("steam.exe"),
+            "{line}"
+        );
+        assert!(startup_line(&entry(false, true)).starts_with("off  Steam"));
+        assert!(startup_line(&entry(false, true)).contains("locked"));
     }
 
     #[test]

@@ -499,6 +499,8 @@ export interface Settings {
   enabled_sources: SourceKind[];
   /** Show plain packages (libraries, tools) in search results, not only applications. */
   show_packages: boolean;
+  /** Show the system's own startup entries on the Startup page too. */
+  show_system_startup: boolean;
   flatpak_scope: FlatpakScope;
   check_updates_on_start: boolean;
   self_update_check: boolean;
