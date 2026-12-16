@@ -305,7 +305,10 @@ fn a_service_goes_to_manual_and_back_to_what_it_was() {
 
 fn fresh_from_fixture(id: &str) -> crate::Result<Option<(Raw, StartupEntry)>> {
     let view = fixture();
-    let raws = read_windows(&Focused::new(&view, kind_of(id)), &mut Vec::new());
+    let raws = read_windows(
+        &Focused::new(&view, crate::startup::kind_of(id)),
+        &mut Vec::new(),
+    );
     Ok(pick(raws, id, Platform::Windows, Path::new(r"C:\Windows")))
 }
 
@@ -654,6 +657,9 @@ fn a_user_unit_is_a_session_step() {
     assert!(!steps[0].needs_root);
 }
 
+/// Through the pacman and apt sources' own parsers, so it runs where they
+/// are built.
+#[cfg(unix)]
 #[test]
 fn explicit_installs_are_read_from_pacman_and_apt() {
     let dir = tempfile::tempdir().unwrap();
@@ -688,14 +694,11 @@ fn explicit_installs_are_read_from_pacman_and_apt() {
         "/var/lib/dpkg/info/nginx-common.list",
         "/lib/systemd/system/nginx.service\n",
     );
-    // dpkg names a multi-arch package's list `libfoo:amd64.list`, a name
-    // NTFS cannot hold.
-    let list = if cfg!(unix) {
-        "/var/lib/dpkg/info/libfoo:amd64.list"
-    } else {
-        "/var/lib/dpkg/info/libfoo.list"
-    };
-    write(&apt, list, "/usr/lib/systemd/system/foo.service\n");
+    write(
+        &apt,
+        "/var/lib/dpkg/info/libfoo:amd64.list",
+        "/usr/lib/systemd/system/foo.service\n",
+    );
     write(
         &apt,
         "/var/lib/apt/extended_states",
@@ -731,7 +734,7 @@ fn the_record_adds_on_off_and_removes_on_on() {
 
 #[test]
 fn the_record_lives_under_the_state_home() {
-    let path = crate::startup::switched_off_record_path(Path::new("/home/me"));
+    let path = crate::startup::report::switched_off_record_path(Path::new("/home/me"));
     assert!(path.ends_with("brokey/startup-off"), "{}", path.display());
 }
 
@@ -757,13 +760,13 @@ fn live_startup_switch_round_trip() {
     let original = read_back();
     println!("before: {original:02X?}");
     let id = entry_id(StartupKind::RunKey, &run_at(Hive::Hkcu, &name));
-    let result = std::panic::catch_unwind(|| {
-        let (_, entry) = crate::startup::read_entry(&id)
-            .unwrap()
-            .expect("the entry is listed");
+    let store = crate::Store::detect();
+    let fresh = |id: &str| store.startup_entry(id).map(Some);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (_, entry) = fresh(&id).unwrap().expect("the entry is listed");
         assert!(entry.on, "start from an entry that is on");
         for on in [false, true] {
-            let steps = plan(&id, on, &crate::startup::read_entry).unwrap();
+            let steps = plan(&id, on, &fresh).unwrap();
             assert!(!steps[0].needs_root);
             crate::transaction::allow::check_internal(&steps[0]).unwrap();
             run_step(&steps[0]).unwrap();
@@ -773,10 +776,10 @@ fn live_startup_switch_round_trip() {
             assert_eq!(bytes[0], if on { 2 } else { 3 });
             assert_eq!(bytes[1..4], [0, 0, 0]);
             assert_eq!(bytes[4..] == [0; 8], on);
-            let (_, entry) = crate::startup::read_entry(&id).unwrap().unwrap();
+            let (_, entry) = fresh(&id).unwrap().unwrap();
             assert_eq!(entry.on, on, "read back as asked");
         }
-    });
+    }));
     // Put back exactly what was there.
     let key = windows_registry::CURRENT_USER
         .create(&approved_key)

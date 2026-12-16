@@ -34,15 +34,18 @@ mod live;
 #[cfg(test)]
 mod tests;
 
+#[cfg(unix)]
+pub use linux::explicit_under;
 pub use linux::{
-    FileWrite, apply_linux, check_linux, explicit_under, fill_explicit, is_unit_name,
-    record_switch, unit_may_switch,
+    FileWrite, apply_linux, check_linux, fill_explicit, is_unit_name, record_switch,
+    unit_may_switch,
 };
 
 use super::view::{
-    RegValue, ServiceInfo, StartupFolder, StartupView, StoreTask, TaskInfo, VersionInfo,
+    Broad, FileInfo, RegValue, ServiceInfo, StartupFolder, StartupView, StoreTask, TaskInfo,
+    VersionInfo,
 };
-use super::{Location, Raw, entry_id, kind_of, locked, read_windows, windows_own};
+use super::{Location, Raw, entry_id, locked, read_windows, windows_own};
 use crate::cleanup::internal::STARTUP;
 use crate::cleanup::view::{Hive, Listed, ViewError};
 use crate::model::{Command, Op, Plan, Step};
@@ -52,8 +55,7 @@ use std::path::{Path, PathBuf};
 
 /// The planner's answer for an entry that is gone, or is already in the
 /// state asked for: the list was stale.
-pub const CHANGED: &str =
-    "This entry has changed since the list was read. The list has been read again.";
+pub use super::report::CHANGED;
 /// A switch is a plan of its own, so that its read-again is the last word.
 pub const STARTUP_ALONE: &str = "Switching a startup entry is a change of its own. Switch it first, then make the other \
      changes.";
@@ -573,9 +575,16 @@ impl StartupView for Focused<'_> {
     fn windows_folder(&self) -> Option<PathBuf> {
         self.inner.windows_folder()
     }
-}
-
-/// The kind an id names, for [`Focused`].
-pub fn focus_of(id: &str) -> Option<StartupKind> {
-    kind_of(id)
+    fn file_info(&self, path: &Path) -> Option<FileInfo> {
+        self.inner.file_info(path)
+    }
+    fn read_head(&self, path: &Path, max_bytes: usize) -> Option<String> {
+        self.inner.read_head(path, max_bytes)
+    }
+    fn running(&self, program: &Path) -> Option<bool> {
+        self.inner.running(program)
+    }
+    fn broad_folders(&self) -> Broad {
+        self.inner.broad_folders()
+    }
 }

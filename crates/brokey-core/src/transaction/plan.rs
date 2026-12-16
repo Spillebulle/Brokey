@@ -147,11 +147,12 @@ impl Gatherer<'_> {
                 Some(cleanup::empty(holding.as_deref(), self.planning)?)
             }
             Op::ForceRemove { package } => Some(cleanup::force(package, self.planning)?),
-            Op::Startup { entry, on } => Some(crate::startup::switch::plan(
-                entry,
-                *on,
-                &crate::startup::read_entry,
-            )?),
+            Op::Startup { entry, on } => {
+                let store = self.store;
+                Some(crate::startup::switch::plan(entry, *on, &|id| {
+                    store.startup_entry(id).map(Some)
+                })?)
+            }
             _ => None,
         };
         if let Some(steps) = cleanup_steps {

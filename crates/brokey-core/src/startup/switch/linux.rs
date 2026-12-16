@@ -234,13 +234,14 @@ pub fn fill_explicit(raws: &mut [Raw], explicit: &dyn Fn(&Path) -> Option<bool>)
 
 /// The two spellings of a file under a merged `/usr`: `/lib/x` and
 /// `/usr/lib/x` are the same file, and a package list may use either.
-fn spellings(path: &str) -> Vec<String> {
+#[cfg(unix)]
+fn spellings(path: &str) -> Vec<PathBuf> {
     let path = path.trim_start_matches('/');
-    let mut out = vec![path.to_string()];
+    let mut out = vec![PathBuf::from(format!("/{path}"))];
     if let Some(rest) = path.strip_prefix("usr/lib/") {
-        out.push(format!("lib/{rest}"));
+        out.push(PathBuf::from(format!("/lib/{rest}")));
     } else if let Some(rest) = path.strip_prefix("lib/") {
-        out.push(format!("usr/lib/{rest}"));
+        out.push(PathBuf::from(format!("/usr/lib/{rest}")));
     }
     out
 }
@@ -249,73 +250,26 @@ fn spellings(path: &str) -> Vec<String> {
 /// explicitly, as pacman or dpkg and apt record it under `root`. `None` when
 /// no package owns it or the database could not be read.
 ///
-/// pacman: the package whose `local/*/files` lists the file, explicit unless
-/// its `desc` has `%REASON%` 1. apt: the package whose `info/*.list` lists
-/// it, explicit unless `extended_states` says `Auto-Installed: 1`.
+/// The helper asks this without building a [`crate::Store`], so it reads
+/// the databases directly, through the same parsers the pacman and apt
+/// sources answer `owners_of` and `installed_explicitly` with.
+#[cfg(unix)]
 pub fn explicit_under(root: &Path, file: &Path) -> Option<bool> {
-    let logical = file.to_string_lossy().replace('\\', "/");
-    let wanted = spellings(&logical);
-    pacman_explicit(root, &wanted).or_else(|| apt_explicit(root, &wanted))
-}
-
-fn pacman_explicit(root: &Path, wanted: &[String]) -> Option<bool> {
+    use crate::sources::linux::{alpmdb, apt};
+    let paths = spellings(&file.to_string_lossy());
     let local = root.join("var/lib/pacman/local");
-    for entry in std::fs::read_dir(local).ok()?.flatten() {
-        let dir = entry.path();
-        let Ok(files) = std::fs::read_to_string(dir.join("files")) else {
-            continue;
-        };
-        let owns = files
-            .lines()
-            .skip_while(|l| *l != "%FILES%")
-            .skip(1)
-            .take_while(|l| !l.is_empty())
-            .any(|l| wanted.iter().any(|w| w == l));
-        if !owns {
-            continue;
-        }
-        let desc = std::fs::read_to_string(dir.join("desc")).ok()?;
-        let reason = desc
-            .lines()
-            .skip_while(|l| *l != "%REASON%")
-            .nth(1)
-            .map(str::trim);
-        return Some(reason != Some("1"));
+    if let Some((_, name)) = alpmdb::owners(&local, &paths).into_iter().next() {
+        return alpmdb::installed_explicitly(&local, &name);
     }
-    None
-}
-
-fn apt_explicit(root: &Path, wanted: &[String]) -> Option<bool> {
-    let info = root.join("var/lib/dpkg/info");
-    let mut owner = None;
-    for entry in std::fs::read_dir(info).ok()?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(package) = name.strip_suffix(".list") else {
-            continue;
-        };
-        let Ok(list) = std::fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        if list
-            .lines()
-            .any(|l| wanted.iter().any(|w| l.trim_start_matches('/') == w))
-        {
-            owner = Some(package.split(':').next().unwrap_or(package).to_string());
-            break;
-        }
+    let (_, name) = apt::list_owners(&root.join("var/lib/dpkg/info"), &paths)
+        .into_iter()
+        .next()?;
+    match std::fs::read_to_string(root.join("var/lib/apt/extended_states")) {
+        Ok(text) => Some(!apt::auto_installed(&text, &name)),
+        // No file at all: apt has marked nothing as automatic.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(true),
+        Err(_) => None,
     }
-    let owner = owner?;
-    let states =
-        std::fs::read_to_string(root.join("var/lib/apt/extended_states")).unwrap_or_default();
-    let auto = states.split("\n\n").any(|stanza| {
-        let field = |key: &str| {
-            stanza
-                .lines()
-                .find_map(|l| l.strip_prefix(key).map(str::trim))
-        };
-        field("Package:") == Some(owner.as_str()) && field("Auto-Installed:") == Some("1")
-    });
-    Some(!auto)
 }
 
 // ---------------------------------------------------------------------------

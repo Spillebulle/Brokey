@@ -323,45 +323,6 @@ pub fn kind_of(id: &str) -> Option<StartupKind> {
     serde_json::from_value(serde_json::Value::String(word.to_string())).ok()
 }
 
-/// One entry, read again from this machine by its id: what the planner acts
-/// on, never what the page last saw. `None` when it is no longer there.
-/// The Windows folder is the one the system reports, never the
-/// environment's.
-pub fn read_entry(id: &str) -> crate::Result<Option<(Raw, StartupEntry)>> {
-    #[cfg(windows)]
-    {
-        let view = LiveStartupView::new();
-        let Some(root) = view.windows_folder() else {
-            return Err(crate::Error::new(switch::NO_WINDOWS_FOLDER));
-        };
-        let focused = switch::Focused::new(&view, kind_of(id));
-        let raws = read_windows(&focused, &mut Vec::new());
-        Ok(pick(raws, id, Platform::Windows, &root))
-    }
-    #[cfg(unix)]
-    {
-        let Some(roots) = LinuxRoots::live() else {
-            return Err(crate::Error::new(switch::NO_HOME));
-        };
-        let mut raws = read_linux(&roots, &mut Vec::new());
-        switch::fill_explicit(&mut raws, &|p| switch::explicit_under(&roots.root, p));
-        Ok(pick(raws, id, Platform::Linux, Path::new("/")))
-    }
-}
-
-/// Where Brokey notes the entries it switched off on Linux, one id per
-/// line: `$XDG_STATE_HOME/brokey/startup-off`, or
-/// `~/.local/state/brokey/startup-off` when that is not set to a full path,
-/// as the XDG specification says. A unit with no link is otherwise not
-/// listed at all, so this is how one Brokey switched off stays on the page.
-pub fn switched_off_record_path(home: &Path) -> PathBuf {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home.join(".local").join("state"));
-    state.join("brokey").join("startup-off")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1314,7 +1314,7 @@ fn pkexec_refusal(stderr: &str) -> String {
 #[cfg(unix)]
 fn record_switches(ops: &[Op]) -> Option<String> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
-    let path = crate::startup::switched_off_record_path(&home);
+    let path = crate::startup::report::switched_off_record_path(&home);
     for op in ops {
         if let Op::Startup { entry, on } = op
             && crate::startup::switch::record_switch(&path, entry, *on).is_err()
