@@ -1,36 +1,53 @@
 // One startup entry as a row, and the switch every place draws for an entry
 // (the row, the detail's hero, an application page's facts).
 
+import { Lock } from "lucide-react";
 import type { KeyboardEvent, MouseEvent } from "react";
-import { AppIcon, Badge, SourceBadge, Toggle } from "../../components";
+import { AppIcon, Badge, ICON, SourceBadge, Toggle } from "../../components";
 import type { StartupEntry } from "../../types";
 import { useBusy } from "../system/busy";
 import { openOwner } from "./owner";
-import { switchEntry } from "./store";
+import { switchEntry, useStartup } from "./store";
 import { kindWord, programName } from "./words";
 
-const BUSY = "It is being switched. The activity panel shows its progress.";
+const BUSY = "Being switched. The list is read again when it finishes.";
 
 /**
- * The entry's switch. It shows what was read; while a plan switches it, the
- * position asked for, disabled, until the list is read again. A locked entry's
- * reason is on the wrapper as well, because a disabled button shows no
- * tooltip in every engine.
+ * The entry's switch. It shows what was read. From the click until the list
+ * has been read again (the plan running, then the read), it shows the
+ * position asked for, disabled, and never the value read before the switch.
+ * A locked entry carries a lock beside it; its reason is on the wrapper as
+ * well, because a disabled button shows no tooltip in every engine.
  */
+/** The position asked for while a switch runs and is read back, or undefined when what was read is current. */
+export function useAsked(entry: StartupEntry): boolean | undefined {
+  const running = useBusy().entries.get(entry.id);
+  const reading = useStartup((s) => s.pending[entry.id]);
+  return reading ?? running;
+}
+
+/** The entry's state in words, for a line beside its switch. */
+export function useStateWords(entry: StartupEntry): string {
+  const asked = useAsked(entry);
+  if (asked !== undefined) return asked ? "Switching on…" : "Switching off…";
+  return entry.on ? "On. It starts by itself." : "Off. It will not start next time.";
+}
+
 export function EntrySwitch({ entry, label }: { entry: StartupEntry; label?: string }) {
-  const busy = useBusy().entries.has(entry.id);
+  const asked = useAsked(entry);
   const name = label ?? `Start ${entry.name} by itself`;
   if (entry.locked) {
     return (
       <span className="su-switch" title={entry.locked}>
+        <Lock {...ICON} className="su-lock" aria-label={entry.locked} />
         <Toggle label={name} on={entry.on} onChange={() => undefined} disabled disabledReason={entry.locked} />
       </span>
     );
   }
-  if (busy) {
+  if (asked !== undefined) {
     return (
       <span className="su-switch" title={BUSY}>
-        <Toggle label={name} on={!entry.on} onChange={() => undefined} disabled disabledReason={BUSY} />
+        <Toggle label={name} on={asked} onChange={() => undefined} disabled disabledReason={BUSY} />
       </span>
     );
   }
@@ -53,11 +70,15 @@ export function OwnerLine({ entry, always }: { entry: StartupEntry; always?: boo
     e.stopPropagation();
     void openOwner(owner);
   };
+  // In a row named after its owner the name would say the same thing twice; the badge says where it came from.
+  const sameName = !always && owner.name === entry.name;
   return (
     <span className="su-owner">
-      <button type="button" className="su-owner-link" title={`Open ${owner.name}'s page.`} onClick={open} onKeyDown={(e) => e.stopPropagation()}>
-        {owner.name}
-      </button>
+      {sameName ? null : (
+        <button type="button" className="su-link" title={`Open ${owner.name}'s page.`} onClick={open} onKeyDown={(e) => e.stopPropagation()}>
+          {owner.name}
+        </button>
+      )}
       <SourceBadge source={owner.package.source} installed />
     </span>
   );

@@ -91,19 +91,27 @@ function hold(): Promise<void> {
 
 // ── The machine ─────────────────────────────────────────────────────────────
 
-const SYSTEM: SystemInfo = {
-  distro_id: "cachyos",
-  distro_like: ["arch"],
-  pretty_name: "CachyOS",
-  arch: "x86_64",
-  desktop: "COSMIC",
-  session: "wayland",
-  // ?platform=windows draws the Windows shell (the Features page in the
-  // Drivers slot, Administrator wording) over the same mock world.
-  platform: PARAMS.get("platform") === "windows" ? "windows" : "linux",
-};
+const WINDOWS = PARAMS.get("platform") === "windows";
 
-const SOURCES: SourceStatus[] = [
+// ?platform=windows draws the Windows shell (the Features page in the Drivers
+// slot, Administrator wording) and a Windows machine: its sources, and the
+// same applications installed from Add/Remove Programs, winget, Chocolatey,
+// Scoop and the Store (see windowsApps below).
+const SYSTEM: SystemInfo = WINDOWS
+  ? { distro_id: "windows", distro_like: [], pretty_name: "Windows 11 Pro", arch: "x86_64", desktop: null, session: null, platform: "windows" }
+  : { distro_id: "cachyos", distro_like: ["arch"], pretty_name: "CachyOS", arch: "x86_64", desktop: "COSMIC", session: "wayland", platform: "linux" };
+
+const WINDOWS_SOURCES: SourceStatus[] = [
+  { kind: "arp", available: true, reason: null, detail: "Add/Remove Programs", searchable: false, setup: null },
+  { kind: "winget", available: true, reason: null, detail: "winget 1.12", searchable: true, setup: null },
+  { kind: "choco", available: true, reason: null, detail: "Chocolatey 2.5", searchable: true, setup: null },
+  { kind: "scoop", available: true, reason: null, detail: "main, extras", searchable: true, setup: null },
+  { kind: "msix", available: true, reason: null, detail: "Microsoft Store", searchable: true, setup: null },
+  { kind: "github", available: true, reason: null, detail: "releases", searchable: true, setup: null },
+  { kind: "features", available: true, reason: null, detail: "Windows features", searchable: false, setup: null },
+];
+
+const LINUX_SOURCES: SourceStatus[] = [
   { kind: "pacman", available: true, reason: null, detail: "core, extra, multilib, cachyos", searchable: true, setup: null },
   { kind: "aur", available: true, reason: null, detail: "makepkg", searchable: true, setup: null },
   {
@@ -148,6 +156,8 @@ const SOURCES: SourceStatus[] = [
   { kind: "fwupd", available: true, reason: null, detail: "fwupdmgr 2.1.7", searchable: false, setup: null },
   { kind: "chwd", available: true, reason: null, detail: "chwd", searchable: false, setup: null },
 ];
+
+const SOURCES: SourceStatus[] = WINDOWS ? WINDOWS_SOURCES : LINUX_SOURCES;
 
 /** Formats set up while this mock "session" runs; ?notice=flatpak starts with one. */
 const setUpThisSession = new Set<SourceKind>(
@@ -790,7 +800,63 @@ const SELF_PACKAGE: Package = {
   ],
 };
 
-const APPS: App[] = [
+// ── The same applications on Windows ────────────────────────────────────────
+
+interface WindowsSpec {
+  source: SourceKind;
+  id: string;
+  version: string;
+  update?: string;
+  installed?: boolean;
+}
+
+/** Where each application comes from on the Windows machine; the rest are a winget edition that is not installed. */
+const WINDOWS_EDITIONS: Record<string, WindowsSpec> = {
+  "com.valvesoftware.Steam": { source: "arp", id: "Steam", version: "2.10.91.91", installed: true },
+  "com.obsproject.Studio": { source: "winget", id: "OBSProject.OBSStudio", version: "32.0.2", installed: true },
+  "com.bitwarden.desktop": { source: "winget", id: "Bitwarden.Bitwarden", version: "2026.7.2", update: "2026.8.0", installed: true },
+  "md.obsidian.Obsidian": { source: "msix", id: "Dynalist.Obsidian_1.13.7.0_x64__8wekyb3d8bbwe", version: "1.13.7.0", installed: true },
+  "dev.zed.Zed": { source: "scoop", id: "zed", version: "1.19.1", update: "1.19.2", installed: true },
+  "net.mullvad.MullvadVPN": { source: "choco", id: "mullvad-app", version: "2026.5", update: "2026.6", installed: true },
+  "org.mozilla.firefox": { source: "winget", id: "Mozilla.Firefox", version: "155.0", update: "155.0.1", installed: true },
+  "com.visualstudio.code": { source: "winget", id: "Microsoft.VisualStudioCode", version: "1.136.1", update: "1.137.0", installed: true },
+  "com.discordapp.Discord": { source: "winget", id: "Discord.Discord", version: "1.0.9200", installed: true },
+};
+
+/** An application as the Windows machine has it: its Windows edition, and its GitHub one where there is one. */
+function windowsApp(app: App): App | null {
+  if (app.kind !== "app") return null;
+  const spec = WINDOWS_EDITIONS[app.key] ?? { source: "winget", id: app.key, version: "1.0" };
+  const base = app.editions[0].package;
+  const pkg: Package = {
+    ...base,
+    source: spec.source,
+    id: spec.id,
+    version: spec.update ?? spec.version,
+    installed: Boolean(spec.installed),
+    installed_version: spec.installed ? spec.version : null,
+    repo: null,
+    download_size: null,
+    sandboxed: false,
+    facts: [],
+  };
+  const github = app.editions.filter((e) => e.package.source === "github");
+  const editions: Edition[] = [{ package: pkg, matched_by: github.length > 0 ? "name" : "alone", confidence: 1 }, ...github];
+  return { ...app, editions, installed: pkg.installed };
+}
+
+function windowsApps(apps: App[]): App[] {
+  return apps.flatMap((a) => {
+    if (a.key === "io.github.spillebulle.brokey") {
+      const pkg: Package = { ...SELF_PACKAGE, source: "arp", id: "Brokey", version: "0.2.0", installed_version: "0.1.0", repo: null };
+      return [{ ...a, editions: [{ package: pkg, matched_by: "alone" as const, confidence: 1 }] }];
+    }
+    const w = windowsApp(a);
+    return w ? [w] : [];
+  });
+}
+
+const LINUX_APPS: App[] = [
   ...SPECS.map(buildApp),
   {
     key: "io.github.spillebulle.brokey",
@@ -808,6 +874,8 @@ const APPS: App[] = [
   },
   ...PLAIN.map(buildPlain),
 ];
+
+const APPS: App[] = WINDOWS ? windowsApps(LINUX_APPS) : LINUX_APPS;
 
 function allPackages(): Package[] {
   return APPS.flatMap((a) => a.editions.map((e) => e.package));
@@ -1050,7 +1118,7 @@ function stepsFor(op: Op): Step[] {
       // An entry for every user needs Administrator (root on Linux); the user's own does not.
       const found = startupEntryNamed(op.entry)?.entry;
       const name = found?.name ?? "the entry";
-      const source: SourceKind = SYSTEM.platform === "windows" ? "arp" : "pacman";
+      const source: SourceKind = WINDOWS ? "arp" : "pacman";
       return [{ source, title: `${op.on ? "Switching on" : "Switching off"} ${name}`, command: cmd("brokey-startup", op.entry), needs_root: found?.scope === "machine", weight: 1 }];
     }
   }

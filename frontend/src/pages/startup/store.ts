@@ -13,7 +13,10 @@ import { onPlanDone, useActivity } from "../../activity/store";
 import * as api from "../../api";
 import { toast } from "../../components/toastStore";
 import { useShell } from "../../shell/store";
-import type { PackageRef, PlanStatus, StartupEntry, StartupReport } from "../../types";
+import type { PackageRef, PlanState, PlanStatus, StartupEntry, StartupReport } from "../../types";
+
+/** What a read did: a fresh report is on the page, the read failed, or a newer read answers instead. */
+export type LoadOutcome = "applied" | "failed" | "superseded";
 
 interface StartupState {
   report: StartupReport | null;
@@ -23,7 +26,13 @@ interface StartupState {
   /** What the last read failed with; the previous list stays beside it. */
   error: string | null;
   query: string;
-  load: () => Promise<void>;
+  /**
+   * Entries switched from this page and not yet read back, with the position
+   * asked for. The switch shows that position, disabled, until the list has
+   * been read again; never the value read before the switch.
+   */
+  pending: Record<string, boolean>;
+  load: () => Promise<LoadOutcome>;
   /** Read once if nothing has been read yet: for the pages that only link here. */
   ensure: () => void;
   setQuery: (query: string) => void;
@@ -46,6 +55,7 @@ export const useStartup = create<StartupState>((set, get) => ({
   loading: false,
   error: null,
   query: "",
+  pending: {},
 
   load: async () => {
     asked += 1;
@@ -55,11 +65,13 @@ export const useStartup = create<StartupState>((set, get) => ({
     try {
       const report = await api.startup(withSystem);
       // A later read answers for the page; an earlier one arriving late does not.
-      if (mine !== asked) return;
+      if (mine !== asked) return "superseded";
       set({ report, withSystem, error: null });
+      return "applied";
     } catch (e) {
-      if (mine !== asked) return;
+      if (mine !== asked) return "superseded";
       set({ error: message(e) });
+      return "failed";
     } finally {
       if (mine === asked) set({ loading: false });
     }
@@ -93,10 +105,27 @@ export function startsLabel(windows: boolean): string {
 
 /** Switch an entry on or off at once: a plan with no confirm step, tracked in the activity panel. */
 export function switchEntry(entry: StartupEntry, on: boolean): void {
+  setPending([entry.id], on);
   void startOps([{ op: "startup", entry: entry.id, on }], `${on ? "Switching on" : "Switching off"} ${entry.name}`, null, { confirm: false }).then((id) => {
     // Refused before it started (the entry changed since the list was read): the list is read again.
-    if (id === null) void useStartup.getState().load();
+    if (id === null) void settle([entry.id]);
   });
+}
+
+function setPending(ids: string[], on: boolean | null): void {
+  const next = { ...useStartup.getState().pending };
+  for (const id of ids) {
+    if (on === null) delete next[id];
+    else next[id] = on;
+  }
+  useStartup.setState({ pending: next });
+}
+
+/** Read the list again, then let the switches show what was read. */
+async function settle(ids: string[]): Promise<LoadOutcome> {
+  const outcome = await useStartup.getState().load();
+  setPending(ids, null);
+  return outcome;
 }
 
 /** What a finished plan asked for: entry id to on or off. */
@@ -111,7 +140,13 @@ async function readBack(status: PlanStatus): Promise<void> {
   const wanted = askedOf(status);
   if (wanted.size === 0) return;
   const before = useStartup.getState().report;
-  await useStartup.getState().load();
+  const outcome = await settle([...wanted.keys()]);
+  if (outcome === "failed") {
+    toast("The list could not be read again. Press Refresh to try, and it will show what the switch did.", "caution");
+    return;
+  }
+  // A newer read answers for the page; comparing would be against a list that is not the fresh one.
+  if (outcome === "superseded") return;
   const after = useStartup.getState().report;
   if (!after) return;
   for (const [id, on] of wanted) {
@@ -128,11 +163,15 @@ async function readBack(status: PlanStatus): Promise<void> {
 onPlanDone((status) => void readBack(status));
 
 // A switch that failed or was cancelled changed nothing, or not all it meant to: read what is true now.
-const ended = new Set<string>();
+// Only a change of a plan's state is acted on; every event appended to a plan also notifies.
+const lastState = new Map<string, PlanState>();
 useActivity.subscribe((state) => {
   for (const status of Object.values(state.plans)) {
-    if ((status.state !== "failed" && status.state !== "cancelled") || ended.has(status.plan.id)) continue;
-    ended.add(status.plan.id);
-    if (askedOf(status).size > 0) void useStartup.getState().load();
+    const id = status.plan.id;
+    if (lastState.get(id) === status.state) continue;
+    lastState.set(id, status.state);
+    if (status.state !== "failed" && status.state !== "cancelled") continue;
+    const asked = askedOf(status);
+    if (asked.size > 0) void settle([...asked.keys()]);
   }
 });

@@ -32,7 +32,7 @@ import { selectIsWindows, useShell } from "../shell/store";
 import type { App, Edition, Package as Pkg, Screenshot, StartupEntry } from "../types";
 import { editionKey, editionLabel, installTitle, needsSetup, opsToInstall, refKey, refOf, setupNote, useBusyRefs } from "./app/editions";
 import { findApp, useSearch } from "./search/store";
-import { EntrySwitch } from "./startup/StartupRow";
+import { EntrySwitch, useStateWords } from "./startup/StartupRow";
 import { entriesFor, startsLabel, useStartup } from "./startup/store";
 import "./app/app.css";
 import "./startup/startup.css";
@@ -125,6 +125,16 @@ function facts(p: Pkg): Fact[] {
   return out;
 }
 
+function StartsWithEntry({ entry }: { entry: StartupEntry }) {
+  return (
+    <span className="su-app-entry">
+      <EntrySwitch entry={entry} />
+      <span>{entry.name}</span>
+      <span className="bk-dim bk-small">{useStateWords(entry)}</span>
+    </span>
+  );
+}
+
 /** "Starts with Windows": each entry the application owns with its switch, and the way to the Startup page filtered to it. */
 function StartsWith({ app, entries }: { app: App; entries: StartupEntry[] }) {
   const go = useShell((s) => s.go);
@@ -135,22 +145,11 @@ function StartsWith({ app, entries }: { app: App; entries: StartupEntry[] }) {
   return (
     <span className="su-app-entries">
       {entries.map((e) => (
-        <span key={e.id} className="su-app-entry">
-          <EntrySwitch entry={e} />
-          <span>{e.name}</span>
-          <span className="bk-dim">{e.on ? "on" : "off"}</span>
-        </span>
+        <StartsWithEntry key={e.id} entry={e} />
       ))}
-      <a
-        href="#startup"
-        title={`Opens Startup, filtered to ${app.name}.`}
-        onClick={(ev) => {
-          ev.preventDefault();
-          see();
-        }}
-      >
+      <button type="button" className="su-link" title={`Opens Startup, filtered to ${app.name}.`} onClick={see}>
         See it on the Startup page
-      </a>
+      </button>
     </span>
   );
 }

@@ -111,6 +111,10 @@ export function startOps(ops: Op[], title: string, intro: string | null = null, 
     toast("Nothing to do. Everything asked for is already in place.");
     return Promise.resolve(null);
   }
+  if (starting) {
+    toast("Another change is starting. Wait for it to show in the activity panel, then try again.", "caution");
+    return Promise.resolve(null);
+  }
   if (options.confirm === false) return startNow(ops, title);
   return new Promise((resolve) => {
     settle = resolve;
@@ -138,10 +142,6 @@ export function startOps(ops: Op[], title: string, intro: string | null = null, 
 
 /** The confirm step skipped: run_plan, and the activity panel tracks it as it would after a confirm. */
 async function startNow(ops: Op[], title: string): Promise<string | null> {
-  if (starting) {
-    toast("Another change is starting. Wait for it to show in the activity panel, then try again.", "caution");
-    return null;
-  }
   starting = true;
   try {
     return trackPlan(await api.run_plan(ops));

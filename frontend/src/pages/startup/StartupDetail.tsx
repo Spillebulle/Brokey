@@ -4,7 +4,7 @@
 // the script's first lines when it is a script, and the owner's own row, from
 // which the application can be updated or removed.
 
-import { ChevronLeft, Copy, FolderOpen, Power } from "lucide-react";
+import { ChevronLeft, Copy, Power } from "lucide-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import * as api from "../../api";
 import { AppIcon, AppRow, Badge, Button, EmptyState, ICON, ICON_EMPTY, IconButton, Notice, Skeleton, toast } from "../../components";
@@ -12,7 +12,7 @@ import { looksNumeric } from "../../format";
 import { useShell } from "../../shell/store";
 import type { App, StartupDetail as Detail, StartupEntry } from "../../types";
 import { rememberApp } from "../search/store";
-import { EntrySwitch, OwnerLine } from "./StartupRow";
+import { EntrySwitch, OwnerLine, useStateWords } from "./StartupRow";
 import { useStartup } from "./store";
 import { kindWord, whenTitle } from "./words";
 import "../app/app.css";
@@ -63,9 +63,9 @@ function factsOf(detail: Detail, entry: StartupEntry, reveal: () => void): Fact[
         <FactText value={detail.location} mono />
         <CopyButton label="Location" value={detail.location} />
         {detail.open ? (
-          <Button kind="ghost" icon={<FolderOpen {...ICON} aria-hidden="true" />} title={`Opens ${detail.open}.`} onClick={reveal}>
+          <button type="button" className="su-link" title={`Opens ${detail.open}.`} onClick={reveal}>
             Open the folder
-          </Button>
+          </button>
         ) : null}
       </span>
     ),
@@ -76,7 +76,7 @@ function factsOf(detail: Detail, entry: StartupEntry, reveal: () => void): Fact[
 
 function FactList({ items }: { items: Fact[] }) {
   return (
-    <dl className="bk-facts">
+    <dl className="bk-facts su-facts">
       {items.map((f, i) => (
         <Fragment key={`${f.key}-${i}`}>
           <dt>{f.key}</dt>
@@ -100,6 +100,10 @@ function FactSkeleton() {
   );
 }
 
+function StateWords({ entry }: { entry: StartupEntry }) {
+  return <span className="bk-small">{useStateWords(entry)}</span>;
+}
+
 export function StartupDetailPage({ id }: { id?: string }) {
   const back = useShell((s) => s.back);
   const openApp = useShell((s) => s.openApp);
@@ -114,7 +118,7 @@ export function StartupDetailPage({ id }: { id?: string }) {
   useEffect(() => {
     if (!id) return;
     let live = true;
-    setLoading(true);
+    // The skeleton is for the first read; a read after a switch keeps the facts on screen.
     api
       .startup_detail(id)
       .then((d) => {
@@ -225,7 +229,7 @@ export function StartupDetailPage({ id }: { id?: string }) {
               </div>
               <div className="bk-hero-actions">
                 <EntrySwitch entry={entry} label={entry.on ? `${entry.name} starts by itself` : `${entry.name} does not start by itself`} />
-                <span className="bk-small">{entry.on ? "On. It starts by itself." : "Off. It will not start next time."}</span>
+                <StateWords entry={entry} />
                 <span className="su-hero-owner bk-small">
                   {entry.owner ? "Belongs to" : entry.script ? "Script" : "Program"} <OwnerLine entry={entry} always />
                 </span>
