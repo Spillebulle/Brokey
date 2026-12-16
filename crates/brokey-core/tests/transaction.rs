@@ -1233,7 +1233,7 @@ fn a_kept_helper_that_exited_is_started_again() {
         let (outcome, _) = run_collect(&runner, &install_foo());
         assert!(outcome.ok, "{}", outcome.message);
         // The stand-in exits after answering; give it the moment it takes.
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(1000));
     }
     assert_eq!(started(&starts), 2);
 }

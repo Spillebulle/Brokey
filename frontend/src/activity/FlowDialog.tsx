@@ -20,7 +20,7 @@ import { removalSentence, summarise, useFlow, verbFor } from "./flow";
  */
 function elevatedCopy(windows: boolean): { badge: string; title: string } {
   if (windows) {
-    return { badge: "needs Administrator", title: "This step runs as Administrator. Windows will ask you to allow it." };
+    return { badge: "needs Administrator", title: "This step runs as Administrator. Windows asks you to allow it the first time Brokey needs it while open." };
   }
   return { badge: "needs your password", title: "This step runs as root through the helper." };
 }

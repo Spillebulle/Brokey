@@ -378,10 +378,18 @@ impl Runner {
 
     fn execute_inner(&self, plan: &Plan, sink: &mut dyn Sink) -> Outcome {
         let mut local: Option<HelperSession> = None;
-        let mut guard = self.kept.as_ref().map(|kept| {
-            kept.0
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        // A plan that panicked while holding the kept helper may have left
+        // it part-way through a sub-plan, so it is closed rather than reused.
+        let mut guard = self.kept.as_ref().map(|kept| match kept.0.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                let mut guard = poisoned.into_inner();
+                if let Some(ended) = guard.take() {
+                    ended.close();
+                }
+                kept.0.clear_poison();
+                guard
+            }
         });
         let session = match guard.as_deref_mut() {
             Some(kept) => kept,
@@ -665,9 +673,9 @@ impl Runner {
     }
 
     /// One stretch of root steps, written to the plan's helper as a
-    /// sub-plan. The helper is started here if this is the plan's first
-    /// root stretch, which is the one password prompt the plan costs, and
-    /// kept in `session` for the stretches after it. Its events come back
+    /// sub-plan. The helper is started here if `session` holds none yet,
+    /// which is the one prompt, and kept in `session` for the stretches and,
+    /// with a [`KeptHelper`], the plans after it. Its events come back
     /// with step numbers local to the sub-plan; they are renumbered to the
     /// plan's and forwarded.
     #[allow(clippy::too_many_arguments)]
@@ -694,6 +702,8 @@ impl Runner {
             *session = Some(HelperSession::new(elevated));
         }
         let live = session.as_mut().expect("started above");
+        // What a kept helper wrote for an earlier plan is not this one's.
+        live.stderr_text.clear();
         live.send(ToHelper::Plan(json));
         let mut current = run.first;
         let mut parser: Box<dyn ProgressParser> =
