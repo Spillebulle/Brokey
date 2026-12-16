@@ -4,4 +4,6 @@ export { FeaturesPage } from "./Features";
 export { InstalledPage } from "./Installed";
 export { SearchPage } from "./Search";
 export { SettingsPage } from "./Settings";
+export { StartupPage } from "./Startup";
+export { StartupDetailPage } from "./startup/StartupDetail";
 export { UpdatesPage } from "./Updates";

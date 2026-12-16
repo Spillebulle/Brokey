@@ -34,6 +34,10 @@ import type {
   Shown,
   SourceKind,
   SourceStatus,
+  StartupDetail,
+  StartupEntry,
+  StartupFact,
+  StartupReport,
   Step,
   SystemInfo,
   Update,
@@ -62,6 +66,7 @@ const MB = 1000 * 1000;
 //                       fails (the list is still there to try again from)
 //   ?waiting=1          with ?leftovers=1, a removal waits for the uninstaller
 //                       until "It has finished" is pressed
+//   ?system             the Startup page starts with the system's own shown
 // A plan whose operations name a package called "fail-please" fails at that
 // step; one naming "no-such-package" cannot be planned at all, so the confirm
 // dialog shows what api.plan failing looks like.
@@ -1041,8 +1046,13 @@ function stepsFor(op: Op): Step[] {
       return [{ source: "arp", title: "Emptying the holding area", command: cmd("brokey-empty", op.holding ?? "all"), needs_root: false, weight: 1 }];
     case "forceremove":
       return [{ source: "arp", title: "Removing its folder and registry entry", command: cmd("brokey-force", op.package.id), needs_root: false, weight: 2 }];
-    case "startup":
-      return [{ source: "arp", title: op.on ? "Switching it on" : "Switching it off", command: cmd("brokey-startup", op.entry), needs_root: false, weight: 1 }];
+    case "startup": {
+      // An entry for every user needs Administrator (root on Linux); the user's own does not.
+      const found = startupEntryNamed(op.entry)?.entry;
+      const name = found?.name ?? "the entry";
+      const source: SourceKind = SYSTEM.platform === "windows" ? "arp" : "pacman";
+      return [{ source, title: `${op.on ? "Switching on" : "Switching off"} ${name}`, command: cmd("brokey-startup", op.entry), needs_root: found?.scope === "machine", weight: 1 }];
+    }
   }
 }
 
@@ -1208,6 +1218,11 @@ function applyOp(op: Op) {
     if (f) f.state = op.op === "install" ? "enabled" : "disabled";
     return;
   }
+  if (op.op === "startup") {
+    const found = startupEntryNamed(op.entry);
+    if (found && !found.entry.locked && !found.stubborn) found.entry.on = op.on;
+    return;
+  }
   switch (op.op) {
     case "install": {
       const p = findPackage(op.package);
@@ -1254,6 +1269,9 @@ function summary(ops: Op[], ok: boolean, failed?: Step): string {
   if (!ok) {
     const what = failed ? failed.title.charAt(0).toLowerCase() + failed.title.slice(1) : "the transaction";
     return `${what.charAt(0).toUpperCase() + what.slice(1)} did not finish. ${failed?.command.program ?? "pacman"} said what went wrong in the log. Nothing was changed.`;
+  }
+  if (count === 1 && rest[0].op === "startup") {
+    return rest[0].on ? "Switched on. It will start next time." : "Switched off. It will not start next time.";
   }
   if (count > 0 && rest.every((o) => "package" in o && o.package.source === "features") && kinds.size === 1) {
     return `Turned ${kinds.has("install") ? "on" : "off"} ${count} Windows ${count === 1 ? "feature" : "features"}.`;
@@ -1576,6 +1594,389 @@ export async function features(): Promise<FeaturesReport> {
   return { available: true, note: null, features: FEATURES.map((f) => ({ ...f })) };
 }
 
+// ── Startup: what starts on the reference machines ──────────────────────────
+//
+// ?platform=windows reads the Windows list, otherwise the Linux one. Both
+// cover every kind the platform has, the locked cases (the system's own, a
+// RunOnce, the deny-list, an owner nobody can name), owners with icons, a
+// program that is no longer there, a script with its first lines, a delayed
+// service and a task the user owns. "Microsoft Teams" switches itself back on,
+// so the toast for a read-back that differs can be seen.
+
+interface MockStartup {
+  entry: StartupEntry;
+  facts: StartupFact[];
+  location: string;
+  open: string | null;
+  running: boolean | null;
+  preview: string | null;
+  /** The application switches it back on whatever is asked. */
+  stubborn?: boolean;
+}
+
+const OWN_WINDOWS = "This is part of Windows. Switching it off could stop Windows from starting or signing you in.";
+const OWN_LINUX = "The system starts this itself. Switching it off could leave the desktop or the machine without something it needs.";
+const RUN_ONCE = "It runs once, at the next sign-in, and then Windows removes it. There is nothing to switch.";
+const DENY = "Switching this off could leave you without a network, a login screen or sound.";
+const UNKNOWN_OWNER = "Brokey cannot tell who installed this, so it leaves it alone.";
+const HAND_WRITTEN = "You or an administrator wrote this by hand, so Brokey does not change it. Open the file to change it yourself.";
+const HAND_WRITTEN_KEY = "You or an administrator wrote this by hand, so Brokey does not change it. Copy the key to change it yourself.";
+const MISSING = "The program is no longer there.";
+
+/** The installed edition of a mock application: the owner and its icon. */
+function ownedBy(key: string): Pick<StartupEntry, "owner" | "icon"> {
+  const app = APPS.find((a) => a.key === key);
+  const edition = app?.editions.find((e) => e.package.installed);
+  if (!app || !edition) return { owner: null, icon: null };
+  return { owner: { package: { source: edition.package.source, id: edition.package.id }, name: app.name }, icon: app.icon };
+}
+
+function entry(fields: Partial<StartupEntry> & Pick<StartupEntry, "id" | "name" | "command" | "kind" | "when">): StartupEntry {
+  return { scope: "user", on: true, system: false, locked: null, owner: null, icon: null, publisher: null, script: null, ...fields };
+}
+
+function fact(label: string, value: string, copy = false): StartupFact {
+  return { label, value, copy };
+}
+
+const HKCU_RUN = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const HKLM_RUN = "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const STARTUP_FOLDER = "C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup";
+
+const SYNC_NOTES = [
+  "# Pulls the notes repository when I sign in.",
+  "$ErrorActionPreference = 'Stop'",
+  "Set-Location \"$env:USERPROFILE\\Notes\"",
+  "git pull --ff-only",
+  "if ($LASTEXITCODE -ne 0) {",
+  "    Write-Warning 'The notes could not be pulled.'",
+  "}",
+].join("\n");
+
+const CONKY = ["#!/bin/sh", "# Wait for the panel, then start conky on the second screen.", "sleep 5", "exec conky -c \"$HOME/.config/conky/right.conf\""].join("\n");
+
+function windowsStartup(): MockStartup[] {
+  return [
+    {
+      entry: entry({ id: "w:run:hkcu:Steam", name: "Steam", command: '"C:\\Program Files (x86)\\Steam\\steam.exe" -silent', kind: "run_key", when: "sign_in", publisher: "Valve Corporation", ...ownedBy("com.valvesoftware.Steam") }),
+      facts: [
+        fact("Program", "C:\\Program Files (x86)\\Steam\\steam.exe", true),
+        fact("Arguments", "-silent"),
+        fact("Signed by", "Valve Corp."),
+        fact("Version", "10.0.31.20"),
+        fact("Description", "Steam Client Bootstrapper"),
+        fact("File", "4.3 MB, 2 December 2026"),
+      ],
+      location: `${HKCU_RUN}, value Steam`,
+      open: null,
+      running: true,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "w:run:hkcu:OBS Studio", name: "OBS Studio", command: '"C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe" --minimize-to-tray', kind: "run_key", when: "sign_in", publisher: "OBS Project", ...ownedBy("com.obsproject.Studio") }),
+      facts: [fact("Program", "C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe", true), fact("Arguments", "--minimize-to-tray"), fact("Signed by", "OBS Project"), fact("Version", "32.2.2")],
+      location: `${HKCU_RUN}, value OBS Studio`,
+      open: null,
+      running: true,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "w:folder:user:Bitwarden.lnk", name: "Bitwarden", command: "C:\\Users\\me\\AppData\\Local\\Programs\\Bitwarden\\Bitwarden.exe", kind: "startup_folder", when: "sign_in", on: false, publisher: "Bitwarden Inc.", ...ownedBy("com.bitwarden.desktop") }),
+      facts: [fact("Program", "C:\\Users\\me\\AppData\\Local\\Programs\\Bitwarden\\Bitwarden.exe", true), fact("Shortcut", `${STARTUP_FOLDER}\\Bitwarden.lnk`, true), fact("Signed by", "Bitwarden Inc."), fact("Switched off", "3 December 2026, 21:14")],
+      location: `${STARTUP_FOLDER}\\Bitwarden.lnk`,
+      open: STARTUP_FOLDER,
+      running: false,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "w:store:Obsidian", name: "Obsidian", command: "Obsidian.exe --startup", kind: "store_app", when: "sign_in", publisher: "Dynalist Inc.", ...ownedBy("md.obsidian.Obsidian") }),
+      facts: [fact("Package", "Dynalist.Obsidian_1.13.7.0_x64__8wekyb3d8bbwe", true), fact("Startup task", "ObsidianStartupTask")],
+      location: "HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\SystemAppData\\Dynalist.Obsidian_8wekyb3d8bbwe\\ObsidianStartupTask",
+      open: null,
+      running: true,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "w:run:hkcu:com.squirrel.Teams.Teams", name: "Microsoft Teams", command: '"C:\\Users\\me\\AppData\\Local\\Microsoft\\Teams\\Update.exe" --processStart "Teams.exe" --process-start-args "--system-initiated"', kind: "run_key", when: "sign_in", publisher: "Microsoft Corporation" }),
+      facts: [fact("Program", "C:\\Users\\me\\AppData\\Local\\Microsoft\\Teams\\Update.exe", true), fact("Signed by", "Microsoft Corporation"), fact("Version", "1.7.00.13456")],
+      location: `${HKCU_RUN}, value com.squirrel.Teams.Teams`,
+      open: null,
+      running: false,
+      preview: null,
+      stubborn: true,
+    },
+    {
+      entry: entry({ id: "w:run:hkcu:HPSmartReminder", name: "HP Smart reminder", command: "C:\\Program Files\\HP\\HP Smart\\reminder.exe /tray", kind: "run_key", when: "sign_in" }),
+      facts: [fact("Program", `C:\\Program Files\\HP\\HP Smart\\reminder.exe. ${MISSING}`, true), fact("Arguments", "/tray")],
+      location: `${HKCU_RUN}, value HPSmartReminder`,
+      open: null,
+      running: false,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "w:folder:user:sync-notes.ps1", name: "sync-notes.ps1", command: 'powershell.exe -NoProfile -WindowStyle Hidden -File "C:\\Users\\me\\Scripts\\sync-notes.ps1"', kind: "startup_folder", when: "sign_in", script: "C:\\Users\\me\\Scripts\\sync-notes.ps1" }),
+      facts: [fact("Script", "C:\\Users\\me\\Scripts\\sync-notes.ps1", true), fact("Interpreter", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"), fact("Shortcut", `${STARTUP_FOLDER}\\sync-notes.lnk`, true), fact("File", "214 bytes, 28 November 2026")],
+      location: `${STARTUP_FOLDER}\\sync-notes.lnk`,
+      open: STARTUP_FOLDER,
+      running: false,
+      preview: SYNC_NOTES,
+    },
+    {
+      entry: entry({ id: "w:task:\\GoogleSystem\\GoogleUpdater\\GoogleUpdaterTaskUser", name: "Google updater", command: '"C:\\Users\\me\\AppData\\Local\\Google\\GoogleUpdater\\131.0.6739.0\\updater.exe" --wake', kind: "task", when: "sign_in", publisher: "Google LLC" }),
+      facts: [
+        fact("Triggers", "At sign-in, and every hour after"),
+        fact("Author", "Google LLC"),
+        fact("Runs as", "me"),
+        fact("Last run", "16 December 2026, 08:02, finished without error"),
+        fact("Program", "C:\\Users\\me\\AppData\\Local\\Google\\GoogleUpdater\\131.0.6739.0\\updater.exe", true),
+        fact("Signed by", "Google LLC"),
+      ],
+      location: "Task Scheduler, \\GoogleSystem\\GoogleUpdater\\GoogleUpdaterTaskUser",
+      open: null,
+      running: false,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "w:runonce:hkcu:ZedFinishUpdate", name: "Finish the Zed update", command: '"C:\\Users\\me\\AppData\\Local\\Programs\\Zed\\zed.exe" --finish-update', kind: "run_once", when: "sign_in", locked: RUN_ONCE, publisher: "Zed Industries", ...ownedBy("dev.zed.Zed") }),
+      facts: [fact("Program", "C:\\Users\\me\\AppData\\Local\\Programs\\Zed\\zed.exe", true), fact("Arguments", "--finish-update")],
+      location: "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce, value ZedFinishUpdate",
+      open: null,
+      running: null,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "w:run:hklm:Mullvad VPN", name: "Mullvad VPN", command: '"C:\\Program Files\\Mullvad VPN\\Mullvad VPN.exe"', kind: "run_key", when: "sign_in", scope: "machine", publisher: "Mullvad VPN AB", ...ownedBy("net.mullvad.MullvadVPN") }),
+      facts: [fact("Program", "C:\\Program Files\\Mullvad VPN\\Mullvad VPN.exe", true), fact("Signed by", "Mullvad VPN AB"), fact("Version", "2026.5.0")],
+      location: `${HKLM_RUN}, value Mullvad VPN`,
+      open: null,
+      running: true,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "w:cmd:hkcu", name: "Command Processor AutoRun", command: "doskey /macrofile=C:\\Users\\me\\macros.doskey", kind: "cmd_auto_run", when: "shell_start", locked: HAND_WRITTEN_KEY }),
+      facts: [fact("Runs", "Every time cmd starts, not only at sign-in"), fact("Value", "doskey /macrofile=C:\\Users\\me\\macros.doskey", true)],
+      location: "HKEY_CURRENT_USER\\Software\\Microsoft\\Command Processor, value AutoRun",
+      open: null,
+      running: null,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "w:psprofile:7:current", name: "Microsoft.PowerShell_profile.ps1", command: "C:\\Users\\me\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1", kind: "power_shell_profile", when: "shell_start", locked: HAND_WRITTEN, script: "C:\\Users\\me\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1" }),
+      facts: [fact("Runs", "Every time PowerShell 7 starts"), fact("File", "1.2 kB, 10 December 2026")],
+      location: "C:\\Users\\me\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1",
+      open: "C:\\Users\\me\\Documents\\PowerShell",
+      running: null,
+      preview: ["Import-Module posh-git", "Set-PSReadLineOption -EditMode Emacs", "function gs { git status --short }"].join("\n"),
+    },
+    {
+      entry: entry({ id: "w:service:MullvadVPN", name: "Mullvad VPN service", command: '"C:\\Program Files\\Mullvad VPN\\resources\\mullvad-daemon.exe" --run-as-service', kind: "service", when: "boot", scope: "machine", publisher: "Mullvad VPN AB", ...ownedBy("net.mullvad.MullvadVPN") }),
+      facts: [
+        fact("Start", "Automatic, delayed by about two minutes after the machine starts"),
+        fact("Display name", "Mullvad VPN Service"),
+        fact("Description", "Keeps the VPN tunnel and the firewall rules in place."),
+        fact("Runs as", "LocalSystem"),
+        fact("Depended on by", "Nothing"),
+        fact("Program", "C:\\Program Files\\Mullvad VPN\\resources\\mullvad-daemon.exe", true),
+        fact("Signed by", "Mullvad VPN AB"),
+      ],
+      location: "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\MullvadVPN",
+      open: null,
+      running: true,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "w:service:Steam Client Service", name: "Steam Client Service", command: '"C:\\Program Files (x86)\\Common Files\\Steam\\steamservice.exe" /RunAsService', kind: "service", when: "boot", scope: "machine", on: false, publisher: "Valve Corporation", ...ownedBy("com.valvesoftware.Steam") }),
+      facts: [fact("Start", "Manual. Brokey switched it off from automatic, and switching it on puts that back."), fact("Runs as", "LocalSystem"), fact("Signed by", "Valve Corp.")],
+      location: "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Steam Client Service",
+      open: null,
+      running: false,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "w:task:\\Adobe Acrobat Update Task", name: "Adobe Acrobat Update Task", command: '"C:\\Program Files (x86)\\Common Files\\Adobe\\ARM\\1.0\\AdobeARM.exe"', kind: "task", when: "boot", scope: "machine", publisher: "Adobe Inc." }),
+      facts: [fact("Triggers", "When the machine starts, and daily at 18:00"), fact("Author", "Adobe Systems Incorporated"), fact("Runs as", "SYSTEM"), fact("Last run", "15 December 2026, 18:00, finished without error"), fact("Signed by", "Adobe Inc.")],
+      location: "Task Scheduler, \\Adobe Acrobat Update Task",
+      open: null,
+      running: false,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "w:run:hklm:SecurityHealth", name: "Windows Security notification icon", command: "%windir%\\system32\\SecurityHealthSystray.exe", kind: "run_key", when: "sign_in", scope: "machine", system: true, locked: OWN_WINDOWS, publisher: "Microsoft Windows" }),
+      facts: [fact("Program", "C:\\Windows\\System32\\SecurityHealthSystray.exe", true), fact("Signed by", "Microsoft Windows")],
+      location: `${HKLM_RUN}, value SecurityHealth`,
+      open: null,
+      running: true,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "w:service:Audiosrv", name: "Windows Audio", command: "C:\\Windows\\System32\\svchost.exe -k LocalServiceNetworkRestricted -p", kind: "service", when: "boot", scope: "machine", system: true, locked: OWN_WINDOWS, publisher: "Microsoft Windows" }),
+      facts: [fact("Start", "Automatic"), fact("Runs as", "NT AUTHORITY\\LocalService"), fact("Depended on by", "AarSvc")],
+      location: "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Audiosrv",
+      open: null,
+      running: true,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "w:task:\\Microsoft\\Windows\\WindowsUpdate\\Scheduled Start", name: "Windows Update scheduled start", command: "C:\\Windows\\System32\\sc.exe start wuauserv", kind: "task", when: "boot", scope: "machine", system: true, locked: OWN_WINDOWS, publisher: "Microsoft Windows" }),
+      facts: [fact("Triggers", "When the machine starts")],
+      location: "Task Scheduler, \\Microsoft\\Windows\\WindowsUpdate\\Scheduled Start",
+      open: null,
+      running: false,
+      preview: null,
+    },
+  ];
+}
+
+function linuxStartup(): MockStartup[] {
+  return [
+    {
+      entry: entry({ id: "l:autostart:steam.desktop", name: "Steam", command: "/usr/bin/steam-runtime -silent %U", kind: "autostart", when: "sign_in", publisher: "Valve Corporation", ...ownedBy("com.valvesoftware.Steam") }),
+      facts: [fact("Program", "/usr/bin/steam-runtime", true), fact("Arguments", "-silent %U"), fact("Comment", "Application for managing and playing games on Steam"), fact("Package", "steam 1.0.0.85-1")],
+      location: "/home/me/.config/autostart/steam.desktop",
+      open: "/home/me/.config/autostart",
+      running: true,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "l:autostart:bitwarden.desktop", name: "Bitwarden", command: "/usr/bin/bitwarden-desktop --hidden", kind: "autostart", when: "sign_in", on: false, publisher: "Bitwarden Inc.", ...ownedBy("com.bitwarden.desktop") }),
+      facts: [fact("Program", "/usr/bin/bitwarden-desktop", true), fact("Arguments", "--hidden"), fact("Switched off", "Hidden=true in your copy"), fact("Package", "bitwarden 2026.7.2-1")],
+      location: "/home/me/.config/autostart/bitwarden.desktop",
+      open: "/home/me/.config/autostart",
+      running: false,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "l:autostart:dropbox.desktop", name: "Dropbox", command: "/usr/bin/dropbox", kind: "autostart", when: "sign_in" }),
+      facts: [fact("Program", `/usr/bin/dropbox. ${MISSING}`, true)],
+      location: "/home/me/.config/autostart/dropbox.desktop",
+      open: "/home/me/.config/autostart",
+      running: false,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "l:kde-script:start-conky.sh", name: "start-conky.sh", command: "/home/me/.config/autostart-scripts/start-conky.sh", kind: "kde_script", when: "sign_in", script: "/home/me/.config/autostart-scripts/start-conky.sh" }),
+      facts: [fact("Script", "/home/me/.config/autostart-scripts/start-conky.sh", true), fact("File", "142 bytes, 30 November 2026")],
+      location: "/home/me/.config/autostart/start-conky.sh.desktop",
+      open: "/home/me/.config/autostart-scripts",
+      running: true,
+      preview: CONKY,
+    },
+    {
+      entry: entry({ id: "l:user-unit:syncthing.service", name: "syncthing.service", command: "/usr/bin/syncthing serve --no-browser --no-restart", kind: "user_unit", when: "sign_in", publisher: null }),
+      facts: [fact("Description", "Syncthing - Open Source Continuous File Synchronization"), fact("Unit file", "/usr/lib/systemd/user/syncthing.service", true), fact("Enabled by", "/home/me/.config/systemd/user/default.target.wants/syncthing.service")],
+      location: "/home/me/.config/systemd/user/default.target.wants/syncthing.service",
+      open: "/home/me/.config/systemd/user/default.target.wants",
+      running: true,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "l:shell:conf.d/ssh-agent.fish", name: "ssh-agent.fish", command: "/home/me/.config/fish/conf.d/ssh-agent.fish", kind: "shell_file", when: "shell_start", locked: HAND_WRITTEN, script: "/home/me/.config/fish/conf.d/ssh-agent.fish" }),
+      facts: [fact("Runs", "Every time fish starts"), fact("Starts", "ssh-agent -c")],
+      location: "/home/me/.config/fish/conf.d/ssh-agent.fish",
+      open: "/home/me/.config/fish/conf.d",
+      running: null,
+      preview: ["if not set -q SSH_AUTH_SOCK", "    eval (ssh-agent -c)", "end"].join("\n"),
+    },
+    {
+      entry: entry({ id: "l:system-unit:mullvad-daemon.service", name: "mullvad-daemon.service", command: "/usr/bin/mullvad-daemon -v --disable-stdout-timestamps", kind: "system_unit", when: "boot", scope: "machine", publisher: "Mullvad VPN AB", ...ownedBy("net.mullvad.MullvadVPN") }),
+      facts: [fact("Description", "Mullvad VPN daemon"), fact("Unit file", "/usr/lib/systemd/system/mullvad-daemon.service", true), fact("Package", "mullvad-vpn-bin 2026.5-1, installed by you")],
+      location: "/etc/systemd/system/multi-user.target.wants/mullvad-daemon.service",
+      open: "/etc/systemd/system/multi-user.target.wants",
+      running: true,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "l:system-unit:minecraft.service", name: "minecraft.service", command: "/opt/minecraft/start.sh", kind: "system_unit", when: "boot", scope: "machine", locked: UNKNOWN_OWNER, script: "/opt/minecraft/start.sh" }),
+      facts: [fact("Description", "Minecraft server"), fact("Unit file", "/etc/systemd/system/minecraft.service", true), fact("Package", "None. No package owns this file.")],
+      location: "/etc/systemd/system/multi-user.target.wants/minecraft.service",
+      open: "/etc/systemd/system",
+      running: true,
+      preview: ["#!/bin/sh", "cd /opt/minecraft", "exec java -Xmx4G -jar server.jar nogui"].join("\n"),
+    },
+    {
+      entry: entry({ id: "l:system-unit:NetworkManager.service", name: "NetworkManager.service", command: "/usr/bin/NetworkManager --no-daemon", kind: "system_unit", when: "boot", scope: "machine", locked: DENY }),
+      facts: [fact("Description", "Network Manager"), fact("Package", "networkmanager 1.54.0-1, installed by you")],
+      location: "/etc/systemd/system/multi-user.target.wants/NetworkManager.service",
+      open: "/etc/systemd/system/multi-user.target.wants",
+      running: true,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "l:cron:@reboot:mount-backup", name: "mount-backup.sh", command: "@reboot /home/me/bin/mount-backup.sh", kind: "cron_reboot", when: "boot", scope: "machine", locked: HAND_WRITTEN, script: "/home/me/bin/mount-backup.sh" }),
+      facts: [fact("Line", "@reboot root /home/me/bin/mount-backup.sh", true)],
+      location: "/etc/cron.d/backup",
+      open: "/etc/cron.d",
+      running: null,
+      preview: ["#!/bin/sh", "mount /mnt/backup || logger 'The backup disk is not there.'"].join("\n"),
+    },
+    {
+      entry: entry({ id: "l:timer:fstrim.timer", name: "fstrim.timer", command: "/usr/bin/fstrim --listed-in /etc/fstab:/proc/self/mountinfo --verbose --quiet-unsupported", kind: "timer", when: "boot", scope: "machine", system: true, locked: OWN_LINUX }),
+      facts: [fact("Description", "Discard unused filesystem blocks once a week"), fact("Package", "util-linux 2.41.2-1")],
+      location: "/etc/systemd/system/timers.target.wants/fstrim.timer",
+      open: "/etc/systemd/system/timers.target.wants",
+      running: false,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "l:system-unit:sddm.service", name: "sddm.service", command: "/usr/bin/sddm", kind: "system_unit", when: "boot", scope: "machine", system: true, locked: DENY }),
+      facts: [fact("Description", "Simple Desktop Display Manager"), fact("Package", "sddm 0.21.0-6")],
+      location: "/etc/systemd/system/display-manager.service",
+      open: "/etc/systemd/system",
+      running: true,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "l:user-unit:pipewire.service", name: "pipewire.service", command: "/usr/bin/pipewire", kind: "user_unit", when: "sign_in", scope: "machine", system: true, locked: DENY }),
+      facts: [fact("Description", "PipeWire Multimedia Service"), fact("Package", "pipewire 1:1.6.2-1")],
+      location: "/etc/systemd/user/default.target.wants/pipewire.service",
+      open: "/etc/systemd/user/default.target.wants",
+      running: true,
+      preview: null,
+    },
+    {
+      entry: entry({ id: "l:autostart:xdg-user-dirs.desktop", name: "User folders update", command: "/usr/bin/xdg-user-dirs-update", kind: "autostart", when: "sign_in", scope: "machine", system: true, locked: OWN_LINUX }),
+      facts: [fact("Comment", "Update common folders names to match current locale"), fact("Package", "xdg-user-dirs 0.18-2")],
+      location: "/etc/xdg/autostart/xdg-user-dirs.desktop",
+      open: "/etc/xdg/autostart",
+      running: false,
+      preview: null,
+    },
+  ];
+}
+
+const STARTUP: MockStartup[] = SYSTEM.platform === "windows" ? windowsStartup() : linuxStartup();
+
+const STARTUP_UNREADABLE: string[] =
+  SYSTEM.platform === "windows"
+    ? ["14 scheduled tasks could not be read without Administrator."]
+    : ["Your crontab could not be read without root.", "Sockets and bluetooth.target are not read in this version."];
+
+function startupEntryNamed(id: string): MockStartup | undefined {
+  return STARTUP.find((s) => s.entry.id === id);
+}
+
+export async function startup(showSystem: boolean): Promise<StartupReport> {
+  await delay(220);
+  return {
+    available: true,
+    note: null,
+    entries: STARTUP.filter((s) => showSystem || !s.entry.system).map((s) => ({ ...s.entry })),
+    unreadable: [...STARTUP_UNREADABLE],
+  };
+}
+
+export async function startup_detail(id: string): Promise<StartupDetail> {
+  await delay(120);
+  const found = startupEntryNamed(id);
+  if (!found) throw new Error("This entry is no longer there. It may have been removed since the list was read.");
+  return { entry: { ...found.entry }, facts: found.facts.map((f) => ({ ...f })), location: found.location, open: found.open, running: found.running, preview: found.preview };
+}
+
+export async function startup_reveal(id: string): Promise<void> {
+  await delay(60);
+  if (!startupEntryNamed(id)?.open) throw new Error("This entry has no folder to open. Copy where it is registered instead.");
+}
+
 // ── Settings ────────────────────────────────────────────────────────────────
 
 let settings: Settings = {
@@ -1588,6 +1989,7 @@ let settings: Settings = {
   self_update_check: true,
   update_check_minutes: 60,
   split: [],
+  show_system_startup: PARAMS.has("system"),
 };
 
 export async function settings_get(): Promise<Settings> {
