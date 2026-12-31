@@ -36,7 +36,7 @@ use crate::model::*;
 use crate::system::Dirs;
 use crate::transaction::allow;
 use crate::transaction::plan::rebuild::refusal;
-use crate::upgrade::{self, Broken, Dep, Origin, Outlook, Pkg, Supply, listed};
+use crate::upgrade::{self, Broken, Dep, Origin, Outlook, Pkg, Supply, listed_up_to};
 use crate::vercmp::is_newer;
 use crate::{Error, Op, Query, Rebuilding, Result, Source};
 use serde::Deserialize;
@@ -81,6 +81,8 @@ pub struct Paths {
     /// `<cache>/aur`, which is under `~/.cache/brokey`, the directory the
     /// helper installs a package file from.
     pub cache: PathBuf,
+    /// What the installed packages' own files are read under: `/`.
+    pub root: PathBuf,
 }
 
 impl Paths {
@@ -90,6 +92,7 @@ impl Paths {
             local_db: PathBuf::from(LocalDb::DEFAULT_PATH),
             sync_dir: PathBuf::from("/var/lib/pacman/sync"),
             cache: Dirs::new().cache.join("aur"),
+            root: PathBuf::from("/"),
         }
     }
 }
@@ -1061,16 +1064,27 @@ impl Aur {
     }
 
     /// Foreign packages whose libraries have moved on under them, which is
-    /// what a rebuild that failed after its update leaves: name, the
-    /// version installed, and what is no longer there. One the AUR's recipe
-    /// would build against the same missing thing is left out, since
-    /// building it again changes nothing.
-    fn left_broken(dbs: &Dbs, foreign: &[Desc], info: &[RpcPackage]) -> Vec<(String, Vec<String>)> {
+    /// what a rebuild that failed after its update leaves, or an update
+    /// pacman saw nothing wrong with: name, and what is no longer there. One
+    /// the AUR's recipe would build against the same missing thing is left
+    /// out, since building it again changes nothing.
+    fn left_broken(
+        &self,
+        dbs: &Dbs,
+        foreign: &[Desc],
+        info: &[RpcPackage],
+    ) -> Vec<(String, Vec<String>)> {
         let have = Supply::of(dbs.pkgs());
+        let all: Vec<&Desc> = foreign.iter().collect();
+        let unlinked = super::linked::lacking(&self.paths.root, &self.paths.local_db, &all);
         foreign
             .iter()
             .filter_map(|desc| {
-                let gone = upgrade::moved_on(&desc.pkg(), &have);
+                let mut gone = upgrade::moved_on(&desc.pkg(), &have);
+                if gone.is_empty() {
+                    let lacks = unlinked.iter().find(|l| l.package == desc.name());
+                    gone.extend(lacks.into_iter().flat_map(|l| l.libraries.clone()));
+                }
                 let record = info.iter().find(|r| r.name == desc.name())?;
                 let hopeless = record.depends.iter().any(|d| {
                     let dep = Dep::parse(d);
@@ -1429,11 +1443,11 @@ impl Source for Aur {
         let info = self.info(&names)?;
         let local: Vec<(&str, &str)> = foreign.iter().map(|d| (d.name(), d.version())).collect();
         let mut updates = self.updates_from(&local, &info);
-        for (name, gone) in Self::left_broken(&dbs, &foreign, &info) {
+        for (name, gone) in self.left_broken(&dbs, &foreign, &info) {
             let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
             let why = format!(
                 "Has to be built again: it needs {}, which this system no longer has.",
-                listed(&gone)
+                listed_up_to(&gone, 3)
             );
             let known = updates.iter().position(|u| u.package.id == name);
             let at = match (known, info.iter().find(|r| r.name == name)) {

@@ -26,7 +26,7 @@ use super::alpmdb::{Desc, LocalDb, SyncDb, glob_matches, is_package_name, read_i
 use crate::appstream::{Catalogue, Component};
 use crate::http::Client;
 use crate::model::*;
-use crate::upgrade::{Machine, Origin, Outlook, Pkg, Repo};
+use crate::upgrade::{Lacking, Machine, Origin, Outlook, Pkg, Repo};
 use crate::vercmp::vercmp;
 use crate::{Error, Op, Query, Result, Source};
 use std::cmp::Ordering;
@@ -456,6 +456,26 @@ impl Pacman {
         let loaded = self.loaded().ok().filter(|l| l.broken.is_empty())?;
         let package = loaded.local.get(name)?;
         Some(Self::with_machine(&loaded, |m| m.origin(&package.pkg())))
+    }
+
+    /// The packages built on this machine whose programs ask for a library
+    /// that has moved on. Ones installed from a GitHub release are left out:
+    /// they were not built here, so building does not mend them.
+    pub fn unlinked(&self) -> Vec<Lacking> {
+        let Some(loaded) = self.loaded().ok().filter(|l| l.broken.is_empty()) else {
+            return Vec::new();
+        };
+        let from_github =
+            super::github::pacman_names_installed_by_github(&crate::system::Dirs::new().data);
+        let mut foreign: Vec<&Desc> = Self::with_machine(&loaded, |m| {
+            let packages = loaded.local.packages.values();
+            packages
+                .filter(|d| m.origin(&d.pkg()) == Origin::Foreign)
+                .filter(|d| !from_github.contains(d.name()))
+                .collect()
+        });
+        foreign.sort_by(|a, b| a.name().cmp(b.name()));
+        super::linked::lacking(&self.root, &self.paths.local_dir, &foreign)
     }
 
     /// Read installed files, and icon themes, under `root` instead of `/`.

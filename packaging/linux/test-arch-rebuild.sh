@@ -64,18 +64,24 @@ SH
 
 # recipe.sh good|bad: demo-tool as the AUR has it, a split package of which
 # only the tool is ever installed here.
+# recipe.sh plain: demo-plain, which names the library's package and not the
+# library, so pacman does not know what it is built against.
 cat > "$top/recipe.sh" <<'SH'
 #!/bin/sh
 set -eu
-repo=/srv/brokey-rebuild/aur/demo-tool.git
+case $1 in
+    good) base=demo-tool names='demo-tool demo-tool-extra' needs=libdemo.so step=true ;;
+    bad) base=demo-tool names='demo-tool demo-tool-extra' needs=libdemo.so step=false ;;
+    plain) base=demo-plain names=demo-plain needs=libdemo step=true ;;
+esac
+repo=/srv/brokey-rebuild/aur/$base.git
 if [ ! -d "$repo" ]; then git init -q -b master "$repo"; fi
 cd "$repo"
 git config user.name test
 git config user.email test@example.invalid
-case $1 in good) step=true ;; bad) step=false ;; esac
 cat > PKGBUILD <<PKG
-pkgbase=demo-tool
-pkgname=(demo-tool demo-tool-extra)
+pkgbase=$base
+pkgname=($names)
 pkgver=1
 pkgrel=1
 arch=(x86_64)
@@ -84,14 +90,14 @@ options=(!debug)
 build() {
     $step
     printf '#include <demo.h>\n#include <stdio.h>\nint main(void) { printf("%%d\\\\n", demo()); }\n' > tool.c
-    gcc -o demo-tool tool.c -ldemo
+    gcc -o tool tool.c -ldemo
 }
-package_demo-tool() {
-    depends=(libdemo.so)
-    install -Dm755 demo-tool "\$pkgdir/usr/bin/demo-tool"
+package_$base() {
+    depends=($needs)
+    install -Dm755 tool "\$pkgdir/usr/bin/$base"
 }
 package_demo-tool-extra() {
-    install -Dm755 demo-tool "\$pkgdir/usr/bin/demo-tool-extra"
+    install -Dm755 tool "\$pkgdir/usr/bin/demo-tool-extra"
 }
 PKG
 git add PKGBUILD
@@ -113,5 +119,6 @@ printf '[brokeytest]\nSigLevel = Optional TrustAll\nServer = http://127.0.0.1:83
 sleep 1
 pacman -Syu --noconfirm libdemo >/dev/null
 as_user "$top/recipe.sh" good
+as_user "$top/recipe.sh" plain
 
 as_user env BROKEY_E2E="$top" "$top/rebuild-test" --ignored --nocapture --test-threads=1 live_container_

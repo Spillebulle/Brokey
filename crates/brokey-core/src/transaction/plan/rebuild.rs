@@ -8,7 +8,7 @@
 
 use crate::model::*;
 use crate::transaction::allow;
-use crate::upgrade::{Broken, Origin, Outlook, listed};
+use crate::upgrade::{Broken, Origin, Outlook, listed, listed_up_to};
 use crate::{Error, Result, Store};
 
 /// Said after every reason there is no plan.
@@ -17,7 +17,8 @@ const UNCHANGED: &str = "Nothing was changed.";
 /// How many users of a package a sentence names before it counts the rest.
 const NAMED_USERS: usize = 4;
 
-fn is_upgrade(step: &Step) -> bool {
+/// Whether a step updates the whole system with pacman.
+pub fn is_upgrade(step: &Step) -> bool {
     step.command.program == "pacman" && step.command.args.first().is_some_and(|verb| verb == "-Syu")
 }
 
@@ -233,18 +234,13 @@ impl Left {
         }
         let many = names.len() > 1;
         let it = if many { "them" } else { "it" };
-        let more = used.len().saturating_sub(NAMED_USERS);
         let users = match used.len() {
             0 => String::new(),
             1 => format!(", and neither does {}, which uses {it}", used[0]),
-            _ => {
-                let rest = format!("{more} more");
-                used.truncate(NAMED_USERS);
-                if more > 0 {
-                    used.push(&rest);
-                }
-                format!(", and neither do {}, which use {it}", listed(&used))
-            }
+            _ => format!(
+                ", and neither do {}, which use {it}",
+                listed_up_to(&used, NAMED_USERS)
+            ),
         };
         Left {
             many,

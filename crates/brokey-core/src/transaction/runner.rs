@@ -53,6 +53,7 @@ use crate::transaction::diagnose::{self, Origins, Transcript};
 use crate::transaction::elevate;
 use crate::transaction::plan::rebuild;
 use crate::transaction::progress::{self, ProgressParser};
+use crate::upgrade::{Lacking, lacking_sentence};
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -139,6 +140,9 @@ pub const HELPER_PATHS: [&str; 2] = [
     "/usr/libexec/brokey/brokey-helper",
 ];
 
+/// The packages a system update left without a library.
+pub type Unlinked = Arc<dyn Fn() -> Vec<Lacking> + Send + Sync>;
+
 pub struct Runner {
     helper: Option<PathBuf>,
     wrapper: Vec<String>,
@@ -155,6 +159,9 @@ pub struct Runner {
     /// Where an installed package comes from, for a failure that turns on
     /// one.
     origins: Option<Origins>,
+    /// Which packages built here lack a library, asked after a system
+    /// update.
+    unlinked: Option<Unlinked>,
 }
 
 impl Default for Runner {
@@ -190,6 +197,7 @@ impl Runner {
             finished: Arc::new(AtomicBool::new(false)),
             scans: Scans::default(),
             origins: package_origins(),
+            unlinked: packages_unlinked(),
         }
     }
 
@@ -268,6 +276,13 @@ impl Runner {
     /// asks pacman's databases on a machine that has them.
     pub fn with_origins(mut self, origins: Origins) -> Runner {
         self.origins = Some(origins);
+        self
+    }
+
+    /// Ask this for the packages a system update left without a library.
+    /// `Runner::new` reads this machine's own.
+    pub fn with_unlinked(mut self, unlinked: Unlinked) -> Runner {
+        self.unlinked = Some(unlinked);
         self
     }
 
@@ -428,7 +443,18 @@ impl Runner {
             message.push(' ');
             message.push_str(&line);
         }
+        if let Some(line) = self.lacking_after(plan) {
+            message.push(' ');
+            message.push_str(&line);
+        }
         Outcome { ok: true, message }
+    }
+
+    /// What a finished system update left without a library, as a sentence.
+    fn lacking_after(&self, plan: &Plan) -> Option<String> {
+        let unlinked = self.unlinked.as_ref()?;
+        let updated = plan.steps.iter().any(rebuild::is_upgrade);
+        updated.then(|| lacking_sentence(&unlinked()))?
     }
 
     fn execute_steps(
@@ -1019,6 +1045,25 @@ fn package_origins() -> Option<Origins> {
 
 #[cfg(not(unix))]
 fn package_origins() -> Option<Origins> {
+    None
+}
+
+/// The packages built on this machine that ask for a library it no longer
+/// has.
+#[cfg(unix)]
+fn packages_unlinked() -> Option<Unlinked> {
+    use crate::sources::linux::pacman::{Pacman, Paths};
+    let paths = Paths::system();
+    if !paths.local_dir.is_dir() {
+        return None;
+    }
+    Some(Arc::new(move || {
+        Pacman::with_paths(paths.clone(), Arc::default()).unlinked()
+    }))
+}
+
+#[cfg(not(unix))]
+fn packages_unlinked() -> Option<Unlinked> {
     None
 }
 

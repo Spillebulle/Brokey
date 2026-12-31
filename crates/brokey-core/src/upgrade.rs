@@ -650,6 +650,60 @@ impl<'a> Machine<'a> {
     }
 }
 
+/// An installed package built on this machine whose programs ask for
+/// libraries that an update has taken away. `sources::linux::linked` finds
+/// them; pacman does not know, because the package does not say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lacking {
+    pub package: String,
+    pub libraries: Vec<String>,
+}
+
+/// How many packages or libraries a sentence names before it counts.
+const NAMED: usize = 3;
+
+/// What the end of a change says about packages an update left without a
+/// library, or `None` when there are none.
+pub fn lacking_sentence(lacking: &[Lacking]) -> Option<String> {
+    if lacking.is_empty() {
+        return None;
+    }
+    let packages: Vec<&str> = lacking.iter().map(|l| l.package.as_str()).collect();
+    let mut libraries: Vec<&str> = Vec::new();
+    for library in lacking.iter().flat_map(|l| &l.libraries) {
+        if !libraries.contains(&library.as_str()) {
+            libraries.push(library);
+        }
+    }
+    let pick = |one: &'static str, many: &'static str, n: usize| if n == 1 { one } else { many };
+    let packages_are = |one, many| pick(one, many, packages.len());
+    let (it, it_is) = (
+        packages_are("it", "them"),
+        packages_are("it is", "they are"),
+    );
+    Some(format!(
+        "{} {} built against {}, which {} no longer on this system, and may not start until \
+         {it_is} built again. If the AUR has {it}, {it_is} listed under Updates, where Update \
+         builds {it} again.",
+        listed_up_to(&packages, NAMED),
+        packages_are("was", "were"),
+        listed_up_to(&libraries, NAMED),
+        pick("is", "are", libraries.len()),
+    ))
+}
+
+/// [`listed`], with what comes after the first `most` counted.
+pub fn listed_up_to(items: &[&str], most: usize) -> String {
+    let more = items.len().saturating_sub(most);
+    if more == 0 {
+        return listed(items);
+    }
+    let rest = format!("{more} more");
+    let mut few = items[..most].to_vec();
+    few.push(&rest);
+    listed(&few)
+}
+
 /// "a", "a and b", "a, b and c".
 pub fn listed(items: &[&str]) -> String {
     match items {

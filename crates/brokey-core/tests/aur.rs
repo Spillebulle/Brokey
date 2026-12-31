@@ -51,6 +51,7 @@ fn offline_with(system: &SystemInfo, tmp: &Path, catalogue: Catalogue) -> Aur {
         local_db: tmp.join("local"),
         sync_dir: tmp.join("sync"),
         cache: tmp.join("cache/aur"),
+        root: tmp.to_path_buf(),
     })
 }
 
@@ -586,6 +587,7 @@ fn builder(
             local_db: tmp.join("local"),
             sync_dir: tmp.join("sync"),
             cache: tmp.join(".cache/brokey/aur"),
+            root: tmp.to_path_buf(),
         })
         .with_rpc(scripted(records, srcinfo))
 }

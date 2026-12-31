@@ -34,6 +34,7 @@ say which installed packages the upgrade would break.
 | Rebuild | `Source::rebuild`, `sources/linux/aur.rs` | the build steps, their order, the reasons it cannot be done |
 | Joining | `transaction/plan/rebuild.rs` | runs after batching, on any plan with `-Syu`, whichever source wrote the step |
 | Permission | `transaction/allow.rs` | `--assume-installed=name=version`, with `-Syu` only |
+| Unseen | `sources/linux/linked.rs` | after an update: programs whose library has moved on without pacman knowing |
 | Words | `transaction/diagnose.rs`, `runner.rs` | pacman's own refusal; what a half-finished change left behind |
 
 A source still never runs anything, and the helper's list stays closed.
@@ -97,6 +98,35 @@ from the AUR or by hand.
 **`Plan` has a new field, `rebuilds`:** name, what it needed and who uses it. The runner needs it for the
 sentence after a failure and the confirm step for the one before. The alternative, guessing it from the
 arguments of the steps, would break quietly.
+
+## A library pacman does not know about
+
+Added the same evening, from the same machine. linux-enable-ir-emitter names only `opencv` as a dependency,
+so opencv 5.0 to 5.1 blocked nothing, and afterwards the program did not start: `libopencv_highgui.so.500`
+was gone. Nothing in pacman's databases says so; the program itself does.
+
+`sources/linux/linked.rs` reads the `NEEDED` entries of the programs of every package built on this machine,
+without running anything. When a system update has finished, the packages it finds are named in the closing
+message, and the Updates page lists them ("Has to be built again: it needs ..."), where Update builds them
+again.
+
+**Brokey checks by itself** and does not read the lines of CachyOS' rebuild-detector hook. The hook is not on
+every Arch machine, the Updates page has to know after a restart as well, and the hook uses `ldd`, which also
+names applications that bring their own libraries (plex-desktop).
+
+**A library counts as gone only if** it is in neither `/usr/lib` nor `/usr/lib32`, no installed package has a
+file of that name anywhere, another version of it is in those folders, and that version was installed after
+the package was built. The third clears a plug-in for something never installed, the fourth a package that
+would come out of another build just the same.
+
+**Left out** are packages that were packed and not built here, since building them again changes nothing:
+`-bin` packages, and any that brings its own copy of a library the system has too. The second rule is what
+clears plex-desktop. It carries its own Qt, and one plug-in of that Qt asks for a `libtiff.so.5` that neither
+it nor the system has, so looking for the library among its own files was not enough. On the machine this
+comes from, 14 packages are not from a repository, and the check names linux-enable-ir-emitter alone.
+
+**It comes afterwards, not before.** The new library's soname is not in the package lists, so the plan cannot
+foresee it.
 
 ## Not done
 

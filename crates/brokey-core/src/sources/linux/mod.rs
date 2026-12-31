@@ -8,6 +8,7 @@ pub mod chwd;
 pub mod dnf;
 pub mod flatpak;
 pub mod fwupd;
+pub mod linked;
 pub mod pacman;
 pub mod snap;
 

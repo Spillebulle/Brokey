@@ -114,7 +114,9 @@ crates/brokey-core/src/
   lib.rs            re-exports; the Source trait; Package, App, Update, Plan, Step, Event
   model.rs          the data types, serde-derived, shared with the page as JSON
   sources/          one module per source, split by platform and selected by #[cfg]
-    linux/          pacman.rs, aur.rs, flatpak.rs, snap.rs, apt.rs, dnf.rs, fwupd.rs, chwd.rs
+    linux/          pacman.rs, aur.rs, flatpak.rs, snap.rs, apt.rs, dnf.rs, fwupd.rs, chwd.rs;
+                    linked.rs finds AUR packages whose programs ask for a
+                    library an update took away, from their ELF headers
     github/         mod.rs (API, cache, install record, updates), linux.rs and
                     windows.rs (asset choice and steps), both built and tested
                     on either OS; the source picks by SystemInfo::platform

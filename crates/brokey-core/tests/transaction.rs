@@ -18,7 +18,7 @@ use brokey_core::transaction::allow;
 use brokey_core::transaction::elevate;
 use brokey_core::transaction::progress::{Reading, parser_for};
 use brokey_core::transaction::runner::{self, Outcome, Runner};
-use brokey_core::upgrade::Origin;
+use brokey_core::upgrade::{Lacking, Origin};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
@@ -697,6 +697,30 @@ sys.exit(1)
         "{m}"
     );
     assert!(m.contains("built from the AUR or by hand"), "{m}");
+}
+
+#[test]
+fn after_a_system_update_packages_without_their_library_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let (helper, _) = fake_helper(dir.path(), WELL_BEHAVED);
+    let runner = runner_with(&helper).with_unlinked(Arc::new(|| {
+        vec![Lacking {
+            package: "ir-emitter".into(),
+            libraries: vec!["libcv.so.500".into()],
+        }]
+    }));
+    let said = |args: &[&str]| {
+        let (outcome, _) = run_collect(&runner, &plan(vec![root("Pacman", "pacman", args)]));
+        assert!(outcome.ok, "{}", outcome.message);
+        outcome.message
+    };
+    let m = said(&["-Syu", "--noconfirm"]);
+    assert!(
+        m.contains("ir-emitter was built against libcv.so.500"),
+        "{m}"
+    );
+    let m = said(&["-S", "--noconfirm", "foo"]);
+    assert!(!m.contains("ir-emitter"), "{m}");
 }
 
 #[test]

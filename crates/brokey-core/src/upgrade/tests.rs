@@ -466,3 +466,32 @@ fn dependencies_read_as_libalpm_reads_them() {
     assert_eq!(name("gtk3: for the window"), "gtk3");
     assert_eq!(name("lib:libfoo.so.1"), "lib:libfoo.so.1");
 }
+
+fn lack(package: &str, libraries: &[&str]) -> Lacking {
+    Lacking {
+        package: package.into(),
+        libraries: libraries.iter().map(|l| l.to_string()).collect(),
+    }
+}
+
+#[test]
+fn packages_without_their_library_are_named_with_the_way_out() {
+    assert_eq!(lacking_sentence(&[]), None);
+    assert_eq!(
+        lacking_sentence(&[lack("ir-emitter", &["libcv.so.500"])]).unwrap(),
+        "ir-emitter was built against libcv.so.500, which is no longer on this system, and may \
+         not start until it is built again. If the AUR has it, it is listed under Updates, where \
+         Update builds it again."
+    );
+    let many = lacking_sentence(&[
+        lack("a", &["l1.so.1", "l2.so.1"]),
+        lack("b", &["l1.so.1", "l3.so.1", "l4.so.1"]),
+    ])
+    .unwrap();
+    assert_eq!(
+        many,
+        "a and b were built against l1.so.1, l2.so.1, l3.so.1 and 1 more, which are no longer on \
+         this system, and may not start until they are built again. If the AUR has them, they are \
+         listed under Updates, where Update builds them again."
+    );
+}

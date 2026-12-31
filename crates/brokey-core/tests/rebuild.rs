@@ -101,6 +101,7 @@ impl Machine {
             local_db: self.root().join("local"),
             sync_dir: self.root().join("sync"),
             cache: self.cache(),
+            root: self.root().to_path_buf(),
         })
         .with_rpc(rpc)
     }
@@ -552,6 +553,7 @@ fn live_saved_databases() {
         local_db: root.join("local"),
         sync_dir: root.join("sync"),
         cache: tmp.path().join("aur"),
+        root,
     });
     let store = Store {
         system: from_os_release("ID=arch\n"),
@@ -638,11 +640,11 @@ impl Container {
         sh(&format!("{}/recipe.sh {kind}", self.top.display()));
     }
 
-    /// demo-tool built against the library installed now, and installed.
-    fn build_by_hand(&self) {
+    /// `name` built against the library installed now, and installed.
+    fn build_by_hand(&self, name: &str) {
         sh(&format!(
-            "d=$(mktemp -d) && cd $d && cp {}/aur/demo-tool.git/PKGBUILD . && makepkg -f --noconfirm \
-             && sudo pacman -U --noconfirm demo-tool-1-1-*.pkg.tar.zst",
+            "d=$(mktemp -d) && cd $d && cp {}/aur/{name}.git/PKGBUILD . && makepkg -f --noconfirm \
+             && sudo pacman -U --noconfirm {name}-1-1-*.pkg.tar.zst",
             self.top.display()
         ));
     }
@@ -675,6 +677,16 @@ impl Container {
     }
 }
 
+fn demo_plain() -> serde_json::Value {
+    record(
+        "demo-plain",
+        "demo-plain",
+        "1-1",
+        &["libdemo"],
+        &["libdemo"],
+    )
+}
+
 fn demo_tool() -> serde_json::Value {
     record(
         "demo-tool",
@@ -698,7 +710,7 @@ fn needs() -> String {
 fn live_container_an_aur_package_no_longer_blocks_an_update() {
     let c = Container::new();
     let update = [update_all(SourceKind::Pacman)];
-    c.build_by_hand();
+    c.build_by_hand("demo-tool");
     assert_eq!(needs(), "libdemo.so=1-64");
 
     // pacman alone.
@@ -794,4 +806,45 @@ fn live_container_an_aur_package_no_longer_blocks_an_update() {
         e.message
     );
     assert_eq!(installed(), before);
+}
+
+/// Runs after the one above, which leaves demo-tool in the way.
+#[test]
+#[ignore = "changes the machine: run by packaging/linux/test-arch-rebuild.sh in a throwaway container"]
+fn live_container_then_a_library_pacman_does_not_know_about() {
+    let c = Container::new();
+    sh("sudo pacman -Rns --noconfirm demo-tool && sudo pacman -Syu --noconfirm libdemo");
+    let now: u32 = sh("ls /usr/lib/libdemo.so.*")
+        .rsplit_once('.')
+        .unwrap()
+        .1
+        .parse()
+        .unwrap();
+    *c.known.lock().unwrap() = vec![demo_plain()];
+    c.build_by_hand("demo-plain");
+    assert_eq!(sh("demo-plain"), now.to_string());
+    // Built and moved on in the same second is not what happens.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+
+    c.publish(now + 1);
+    let plan = c.store.plan(&[update_all(SourceKind::Pacman)]).unwrap();
+    assert!(plan.rebuilds.is_empty(), "nothing to foresee it by");
+    let (ok, message) = c.run(&plan);
+    assert!(ok);
+    let gone = format!("demo-plain was built against libdemo.so.{now}, which is no longer");
+    assert!(message.contains(&gone), "{message}");
+    assert!(!shell("demo-plain").0);
+
+    let aur = c.store.source(SourceKind::Aur).unwrap();
+    let listed = aur.updates().unwrap();
+    assert_eq!(listed.len(), 1);
+    println!("== Updates: {}", listed[0].summary.as_deref().unwrap());
+    let retry = [Op::Update {
+        package: listed[0].package.clone(),
+    }];
+    let (ok, message) = c.run(&c.store.plan(&retry).unwrap());
+    assert!(ok);
+    assert!(!message.contains("built against"), "{message}");
+    assert_eq!(sh("demo-plain"), (now + 1).to_string());
+    assert!(aur.updates().unwrap().is_empty());
 }
