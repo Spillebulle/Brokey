@@ -517,6 +517,22 @@ pub struct Plan {
     pub id: String,
     pub ops: Vec<Op>,
     pub steps: Vec<Step>,
+    /// Installed packages the plan's system update breaks, which it builds
+    /// again straight after it. Empty for nearly every plan.
+    #[serde(default)]
+    pub rebuilds: Vec<Rebuild>,
+}
+
+/// An installed package from the AUR that a system update leaves behind and
+/// the same plan builds again. See `upgrade`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rebuild {
+    pub name: String,
+    /// The dependencies the update takes away: `libfoo.so=1-64`.
+    pub needs: Vec<String>,
+    /// Installed packages that need this one, which do not work either
+    /// until it is built.
+    pub used_by: Vec<String>,
 }
 
 /// What a running plan reports. `Progress.fraction` is `None` whenever the

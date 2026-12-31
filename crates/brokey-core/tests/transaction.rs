@@ -18,6 +18,7 @@ use brokey_core::transaction::allow;
 use brokey_core::transaction::elevate;
 use brokey_core::transaction::progress::{Reading, parser_for};
 use brokey_core::transaction::runner::{self, Outcome, Runner};
+use brokey_core::upgrade::Origin;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
@@ -62,6 +63,7 @@ fn plan(steps: Vec<Step>) -> Plan {
         id: "test-plan".to_string(),
         ops: Vec::new(),
         steps,
+        rebuilds: Vec::new(),
     }
 }
 
@@ -607,6 +609,96 @@ fn a_failure_the_output_explains_says_why() {
     );
 }
 
+/// The plan for an update that leaves `python-dlib` behind: the update, the
+/// build and the install of what it made.
+fn update_and_rebuild(build: &str, assume: &str) -> Plan {
+    let mut plan = plan(vec![
+        root(
+            "Updating the system",
+            "pacman",
+            &["-Syu", "--noconfirm", assume],
+        ),
+        session("Building python-dlib", "sh", &["-c", build]),
+        root("Later", "pacman", &["-S", "--noconfirm", "foo"]),
+    ]);
+    plan.rebuilds = vec![Rebuild {
+        name: "python-dlib".into(),
+        needs: vec!["libjxl.so=0.12-64".into()],
+        used_by: vec!["howdy".into()],
+    }];
+    plan
+}
+
+const ASSUME: &str = "--assume-installed=libjxl.so=0.12-64";
+
+#[test]
+fn a_rebuild_that_fails_after_the_update_says_what_does_not_work_and_how_to_try_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (helper, _) = fake_helper(dir.path(), WELL_BEHAVED);
+    let plan = update_and_rebuild(
+        "echo '==> ERROR: A failure occurred in build().' >&2; exit 4",
+        ASSUME,
+    );
+    let (outcome, events) = run_collect(&runner_with(&helper), &plan);
+    assert!(!outcome.ok);
+    let m = &outcome.message;
+    assert!(
+        m.starts_with("Building python-dlib failed. The package failed to build."),
+        "{m}"
+    );
+    assert!(m.contains("The system itself is updated."), "{m}");
+    assert!(
+        m.contains("python-dlib was not built again, and does not work until it is"),
+        "{m}"
+    );
+    assert!(m.contains("howdy"), "{m}");
+    assert!(m.contains("Updates"), "{m}");
+    assert_eq!(starts(&events), [0, 1]);
+}
+
+#[test]
+fn an_update_that_fails_itself_does_not_claim_the_system_is_updated() {
+    let dir = tempfile::tempdir().unwrap();
+    let (helper, _) = fake_helper(dir.path(), FAILING);
+    let (outcome, _) = run_collect(&runner_with(&helper), &update_and_rebuild("true", ASSUME));
+    assert!(!outcome.ok);
+    assert!(
+        !outcome.message.contains("is updated"),
+        "{}",
+        outcome.message
+    );
+}
+
+#[test]
+fn a_package_left_behind_is_blamed_on_where_it_comes_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = r#"
+title = plan["steps"][0]["title"]
+emit({"event": "step_started", "plan": pid, "step": 0, "title": title})
+emit({"event": "log", "plan": pid, "step": 0, "line": ":: installing libjxl (0.13.0-1.1) breaks dependency 'libjxl.so=0.12-64' required by python-dlib", "stderr": False})
+emit({"event": "log", "plan": pid, "step": 0, "line": "error: failed to prepare transaction (could not satisfy dependencies)", "stderr": True})
+emit({"event": "step_finished", "plan": pid, "step": 0, "ok": False, "message": "x"})
+emit({"event": "plan_finished", "plan": pid, "ok": False, "message": "x"})
+sys.exit(1)
+"#;
+    let (helper, _) = fake_helper(dir.path(), body);
+    let runner = runner_with(&helper).with_origins(Arc::new(|name: &str| {
+        (name == "python-dlib").then_some(Origin::Foreign)
+    }));
+    let plan = plan(vec![root(
+        "Updating the system",
+        "pacman",
+        &["-Syu", "--noconfirm"],
+    )]);
+    let (outcome, _) = run_collect(&runner, &plan);
+    let m = &outcome.message;
+    assert!(
+        m.starts_with("Updating the system failed. python-dlib needs libjxl.so=0.12-64"),
+        "{m}"
+    );
+    assert!(m.contains("built from the AUR or by hand"), "{m}");
+}
+
 #[test]
 fn a_session_failure_the_output_explains_says_why() {
     let plan = plan(vec![session(
@@ -972,6 +1064,7 @@ fn fixture_plans_deserialise_and_validate_as_expected() {
             id: flatpak_path.id.clone(),
             ops: Vec::new(),
             steps: vec![step.clone()],
+            rebuilds: Vec::new(),
         };
         let err = allow::validate(&one).unwrap_err();
         assert!(

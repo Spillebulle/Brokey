@@ -552,6 +552,7 @@ fn the_summary_names_the_entry() {
             on: false,
         }],
         steps,
+        rebuilds: Vec::new(),
     };
     assert_eq!(summary(&plan).as_deref(), Some("Switched off Steam."));
     let other = Plan {

@@ -8,6 +8,7 @@
 //! separated. That is the whole format, and reading it here rather than
 //! through libalpm is what lets one binary run on every distribution.
 
+use crate::upgrade::Pkg;
 use crate::{Error, Result};
 use std::collections::HashMap;
 use std::io::{BufRead, Read};
@@ -61,6 +62,19 @@ impl Desc {
 
     pub fn version(&self) -> &str {
         self.first("VERSION").unwrap_or("")
+    }
+
+    /// What the upgrade prediction reads of it.
+    pub fn pkg(&self) -> Pkg<'_> {
+        Pkg {
+            name: self.name(),
+            version: self.version(),
+            base: self.first("BASE"),
+            depends: self.all("DEPENDS"),
+            provides: self.all("PROVIDES"),
+            replaces: self.all("REPLACES"),
+            groups: self.all("GROUPS"),
+        }
     }
 }
 

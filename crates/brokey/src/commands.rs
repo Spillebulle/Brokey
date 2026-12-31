@@ -728,14 +728,18 @@ pub mod logic {
         let plan = store
             .plan_with(&ops, &scans)
             .map_err(|e| sentence(&e.message))?;
-        let notices = brokey_core::transaction::notices_with(&store, &ops, &scans);
+        let mut notices = brokey_core::transaction::notices_with(&store, &ops, &scans);
+        notices.extend(brokey_core::transaction::rebuild_notice(&plan));
         Ok(PlanPreview { plan, notices })
     }
 
     /// What the user should read before confirming: the partial-upgrade
-    /// notice on Arch, and whatever else the plan builder knows.
-    pub fn notices(store: &Store, ops: &[Op]) -> Vec<String> {
-        brokey_core::transaction::notices(store, ops)
+    /// notice on Arch, what the plan builds again, and whatever else the
+    /// plan builder knows.
+    pub fn notices(store: &Store, plan: &Plan) -> Vec<String> {
+        let mut notices = brokey_core::transaction::notices(store, &plan.ops);
+        notices.extend(brokey_core::transaction::rebuild_notice(plan));
+        notices
     }
 
     /// Build the plan and start it. The id comes back at once; everything
@@ -1305,6 +1309,7 @@ mod tests {
                 needs_root: false,
                 weight: 1,
             }],
+            rebuilds: Vec::new(),
         };
         let (tx, rx) = mpsc::channel::<Event>();
         let id = start_plan(&state, state.store(), plan, move |e| {
@@ -1401,6 +1406,7 @@ mod tests {
             id: "plan-ok".into(),
             ops: Vec::new(),
             steps: Vec::new(),
+            rebuilds: Vec::new(),
         };
         let store = state.store();
         state.store_updates(UpdateList::default());
@@ -1465,6 +1471,7 @@ mod tests {
             id: "plan-b".into(),
             ops: vec![op.clone()],
             steps: Vec::new(),
+            rebuilds: Vec::new(),
         });
         // Plan A finishes first and resets the store under plan B.
         state.invalidate_after_transaction();
@@ -1513,6 +1520,7 @@ mod tests {
                 id: "plan-s".into(),
                 ops,
                 steps: Vec::new(),
+                rebuilds: Vec::new(),
             });
             deliver(
                 &state,
@@ -1594,6 +1602,7 @@ mod tests {
                 id: "p".into(),
                 ops: Vec::new(),
                 steps: Vec::new(),
+                rebuilds: Vec::new(),
             },
             notices: vec!["A notice.".into()],
         })

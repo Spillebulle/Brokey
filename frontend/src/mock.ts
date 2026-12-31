@@ -1159,7 +1159,7 @@ function buildPlan(ops: Op[]): Plan {
   // the install that needs it. The helper is asked for the password once, so
   // root steps need no grouping to share the prompt.
   const steps = ops.flatMap(stepsFor);
-  return { id: `plan-${planCounter}`, ops, steps };
+  return { id: `plan-${planCounter}`, ops, steps, rebuilds: [] };
 }
 
 export async function plan(ops: Op[]): Promise<PlanPreview> {

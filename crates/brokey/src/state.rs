@@ -478,6 +478,7 @@ mod tests {
                 },
             }],
             steps: Vec::new(),
+            rebuilds: Vec::new(),
         }
     }
 

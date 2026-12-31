@@ -35,8 +35,10 @@ use crate::http::Client;
 use crate::model::*;
 use crate::system::Dirs;
 use crate::transaction::allow;
+use crate::transaction::plan::rebuild::refusal;
+use crate::upgrade::{self, Broken, Dep, Origin, Outlook, Pkg, Supply, listed};
 use crate::vercmp::is_newer;
-use crate::{Error, Op, Query, Result, Source};
+use crate::{Error, Op, Query, Rebuilding, Result, Source};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -191,9 +193,16 @@ struct Dbs {
     /// dependency on `java-runtime` is installed from there by that name and
     /// pacman picks the provider.
     sync_provides: HashSet<String>,
-    /// Every name the local database satisfies: package names and what
-    /// they provide, so a dependency on `rust` counts as met by `rustup`.
-    satisfied: HashSet<String>,
+    /// Every name the local database satisfies, package names and what they
+    /// provide, with the installed packages that do: a dependency on `rust`
+    /// counts as met by `rustup`.
+    satisfied: HashMap<String, Vec<String>>,
+}
+
+impl Dbs {
+    fn pkgs(&self) -> impl Iterator<Item = Pkg<'_>> {
+        self.local.packages.values().map(Desc::pkg)
+    }
 }
 
 pub struct Aur {
@@ -337,10 +346,15 @@ impl Aur {
                 Err(e) => log::warn!("skipping {repo}: {e}"),
             }
         }
-        let mut satisfied = HashSet::new();
+        let mut satisfied: HashMap<String, Vec<String>> = HashMap::new();
         for desc in local.packages.values() {
-            satisfied.insert(desc.name().to_string());
-            satisfied.extend(desc.all("PROVIDES").iter().map(|p| dep_name(p).to_string()));
+            let provided = desc.all("PROVIDES").iter().map(|p| dep_name(p));
+            for name in std::iter::once(desc.name()).chain(provided) {
+                satisfied
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(desc.name().to_string());
+            }
         }
         let dbs = Arc::new(Dbs {
             stamp,
@@ -689,14 +703,7 @@ impl Aur {
     /// sentence before anything runs, rather than makepkg's "Missing
     /// dependencies" twenty minutes into a build.
     pub fn resolve(&self, targets: &[&str]) -> Result<Resolution> {
-        let dbs = self.dbs()?;
-        let mut walk = Walk {
-            dbs: &dbs,
-            repo: Vec::new(),
-            order: Vec::new(),
-            visiting: HashSet::new(),
-            planned: HashSet::new(),
-        };
+        let mut records = Vec::new();
         for target in targets {
             let rpc = self.described(target)?.ok_or_else(|| {
                 Error::from_source(
@@ -704,6 +711,35 @@ impl Aur {
                     format!("{target} is not in the AUR. It may have been deleted or merged into another package."),
                 )
             })?;
+            records.push(rpc);
+        }
+        self.resolve_records(records, None)
+    }
+
+    /// [`Aur::resolve`] for records already fetched. After a system update
+    /// what is installed is what `outlook` says and not what the database
+    /// says now. The targets are built in the order they need each other,
+    /// also where the need goes through an installed package that is not
+    /// itself built: its build would load a library that is not there yet.
+    fn resolve_records(
+        &self,
+        records: Vec<RpcPackage>,
+        outlook: Option<&Outlook>,
+    ) -> Result<Resolution> {
+        let dbs = self.dbs()?;
+        let mut walk = Walk {
+            dbs: &dbs,
+            outlook,
+            targets: records
+                .iter()
+                .map(|r| (r.name.clone(), r.clone()))
+                .collect(),
+            repo: Vec::new(),
+            order: Vec::new(),
+            visiting: HashSet::new(),
+            planned: HashSet::new(),
+        };
+        for rpc in records {
             self.visit(&mut walk, rpc, false)?;
         }
         let mut builds: Vec<Build> = Vec::new();
@@ -743,11 +779,16 @@ impl Aur {
             .chain(&rpc.check_depends)
             .map(|d| dep_name(d).to_string())
             .collect();
+        for earlier in walk.needed_targets(&rpc.name, &deps) {
+            if !walk.planned.contains(&earlier.name) {
+                self.visit(walk, earlier, false)?;
+            }
+        }
         for dep in deps {
-            if walk.dbs.satisfied.contains(&dep) || walk.planned.contains(&dep) {
+            if walk.installed(&dep) || walk.planned.contains(&dep) {
                 continue;
             }
-            if walk.dbs.sync_names.contains(&dep) || walk.dbs.sync_provides.contains(&dep) {
+            if walk.in_repository(&dep) {
                 if !walk.repo.contains(&dep) {
                     walk.repo.push(dep);
                 }
@@ -811,7 +852,7 @@ impl Aur {
         let tools: Vec<&str> = BUILD_TOOLS
             .iter()
             .copied()
-            .filter(|t| !dbs.satisfied.contains(*t))
+            .filter(|t| !dbs.satisfied.contains_key(*t))
             .collect();
         let mut args = vec![
             "-Syu".to_string(),
@@ -834,6 +875,13 @@ impl Aur {
             true,
             3,
         ));
+        steps.extend(self.resolved_steps(&plan));
+        Ok(steps)
+    }
+
+    /// The repository dependencies, then each package base in order.
+    fn resolved_steps(&self, plan: &Resolution) -> Vec<Step> {
+        let mut steps = Vec::new();
         if !plan.repo.is_empty() {
             let mut args = vec![
                 "-S".to_string(),
@@ -854,7 +902,183 @@ impl Aur {
         for build in &plan.builds {
             steps.extend(self.base_steps(build));
         }
-        Ok(steps)
+        steps
+    }
+
+    /// The AUR's records for the packages an update breaks, and for the
+    /// other installed members of their bases, which may be tied to them by
+    /// exact version. An error names every package that cannot be rebuilt.
+    fn records_to_rebuild(&self, dbs: &Dbs, broken: &[Broken]) -> Result<Vec<RpcPackage>> {
+        let from_github =
+            super::github::pacman_names_installed_by_github(&crate::system::Dirs::new().data);
+        let mut records: Vec<RpcPackage> = Vec::new();
+        let mut why = Vec::new();
+        for package in broken {
+            let record = if from_github.contains(package.name.as_str()) {
+                None
+            } else {
+                self.described(&package.name).map_err(|e| {
+                    refusal(vec![
+                        package.sentence(),
+                        format!("{} has to be built again from the AUR.", package.name),
+                        e.message,
+                    ])
+                })?
+            };
+            match record {
+                Some(record) => records.push(record),
+                None => {
+                    let mut causes: Vec<&str> =
+                        package.needs.iter().map(|n| n.cause.as_str()).collect();
+                    causes.dedup();
+                    why.push(package.sentence());
+                    why.push(Origin::Foreign.advice(&package.name, &causes));
+                }
+            }
+        }
+        if !why.is_empty() {
+            return Err(refusal(why));
+        }
+        let mut siblings: Vec<&str> = dbs
+            .pkgs()
+            .filter(|p| {
+                !dbs.sync_names.contains(p.name)
+                    && !records.iter().any(|r| r.name == p.name)
+                    && records.iter().any(|r| p.base == Some(&r.package_base))
+            })
+            .map(|p| p.name)
+            .collect();
+        siblings.sort_unstable();
+        for sibling in siblings {
+            if let Ok(Some(record)) = self.described(sibling)
+                && records
+                    .iter()
+                    .any(|r| r.package_base == record.package_base)
+            {
+                records.push(record);
+            }
+        }
+        Ok(records)
+    }
+
+    /// Why building `records` again could not work, as far as the AUR's own
+    /// records show it: a recipe that asks for what the update takes away,
+    /// or an installed package tied to the version that is replaced.
+    fn cannot_build(dbs: &Dbs, outlook: &Outlook, records: &[RpcPackage]) -> Vec<String> {
+        let mut built = Supply::default();
+        for record in records {
+            built.add(&record.name, Some(&record.version));
+            for provided in &record.provides {
+                built.add(dep_name(provided), None);
+            }
+        }
+        let mut why = Vec::new();
+        for record in records {
+            let deps: Vec<String> = record
+                .depends
+                .iter()
+                .chain(&record.make_depends)
+                .chain(&record.check_depends)
+                .cloned()
+                .collect();
+            if let Some(dep) = outlook.out_of_reach(&deps, &built) {
+                let name = &record.name;
+                why.push(format!(
+                    "{name} needs to be built again for this update, but its recipe on the AUR \
+                     still asks for {dep}, which the updated system does not have. Wait until its \
+                     maintainer has updated the recipe, or remove {name} and update."
+                ));
+            }
+        }
+        // A version control package's version is only known once it is built.
+        let rebuilt: Vec<(String, String, String)> = records
+            .iter()
+            .filter(|r| !is_vcs(&r.name))
+            .map(|r| (r.name.clone(), r.package_base.clone(), r.version.clone()))
+            .collect();
+        let installed: Vec<Pkg> = dbs.pkgs().collect();
+        if let Some((other, dep)) = upgrade::tied(&installed, &rebuilt) {
+            why.push(format!(
+                "{other} needs {dep}, and {} has to be built again for this update and becomes \
+                 another version. Remove {other} and update, or wait until it has caught up.",
+                dep_name(&dep)
+            ));
+        }
+        why
+    }
+
+    /// `rest` without the steps that build a base in `builds`, whose names
+    /// are added to that build instead: a base is built once, in front.
+    fn built_once(&self, rest: Vec<Step>, builds: &mut [Build]) -> Vec<Step> {
+        let mut left = Vec::new();
+        for step in rest {
+            let Some(build) = builds.iter_mut().find(|b| self.is_step_of(&step, &b.base)) else {
+                left.push(step);
+                continue;
+            };
+            if step.command.program != "pacman" {
+                continue;
+            }
+            let as_dep = step.command.args.iter().any(|a| a == "--asdeps");
+            let names = step
+                .command
+                .args
+                .iter()
+                .filter_map(|a| allow::parse_built_selector(a));
+            for (_, name) in names {
+                match build.names.iter_mut().find(|(n, _)| n == name) {
+                    Some(known) => known.1 &= as_dep,
+                    None => build.names.push((name.to_string(), as_dep)),
+                }
+            }
+        }
+        left
+    }
+
+    /// Whether `step` is one [`Aur::base_steps`] makes for `base`.
+    fn is_step_of(&self, step: &Step, base: &str) -> bool {
+        if step.source != SourceKind::Aur {
+            return false;
+        }
+        let dir = self.paths.cache.join(base);
+        let out = self.paths.cache.join("out").join(base);
+        let names = |path: &Path| {
+            let path = path.display().to_string();
+            step.command.args.contains(&path)
+        };
+        match step.command.program.as_str() {
+            "git" => names(&dir),
+            "makepkg" => step.command.cwd.as_ref() == Some(&dir),
+            "rm" => names(&out),
+            "sh" => step.title == importing_keys(base),
+            "pacman" => step
+                .command
+                .args
+                .iter()
+                .any(|a| allow::parse_built_selector(a).is_some_and(|(d, _)| d == out)),
+            _ => false,
+        }
+    }
+
+    /// Foreign packages whose libraries have moved on under them, which is
+    /// what a rebuild that failed after its update leaves: name, the
+    /// version installed, and what is no longer there. One the AUR's recipe
+    /// would build against the same missing thing is left out, since
+    /// building it again changes nothing.
+    fn left_broken(dbs: &Dbs, foreign: &[Desc], info: &[RpcPackage]) -> Vec<(String, Vec<String>)> {
+        let have = Supply::of(dbs.pkgs());
+        foreign
+            .iter()
+            .filter_map(|desc| {
+                let gone = upgrade::moved_on(&desc.pkg(), &have);
+                let record = info.iter().find(|r| r.name == desc.name())?;
+                let hopeless = record.depends.iter().any(|d| {
+                    let dep = Dep::parse(d);
+                    dep.is_versioned() && have.has(dep.name) && !have.satisfies(&dep)
+                });
+                (!gone.is_empty() && !hopeless).then(|| (desc.name().to_string(), gone))
+            })
+            .collect()
     }
 
     fn base_steps(&self, build: &Build) -> Vec<Step> {
@@ -922,14 +1146,7 @@ impl Aur {
             // passed as arguments, never put into the script.
             let mut args = vec!["-c".to_string(), IMPORT_KEYS.to_string(), "sh".to_string()];
             args.extend(keys);
-            steps.push(Self::step(
-                format!("Importing the keys {base} is signed with"),
-                "sh",
-                args,
-                None,
-                false,
-                1,
-            ));
+            steps.push(Self::step(importing_keys(base), "sh", args, None, false, 1));
         }
         let mut make = Self::step(
             format!("Building {base}"),
@@ -937,6 +1154,9 @@ impl Aur {
             vec![
                 "--force".to_string(),
                 "--clean".to_string(),
+                // A build that failed leaves its folder behind, with objects
+                // made against libraries that may be gone by the next try.
+                "--cleanbuild".to_string(),
                 "--noconfirm".to_string(),
             ],
             Some(dir),
@@ -1016,10 +1236,56 @@ pub struct Build {
 
 struct Walk<'a> {
     dbs: &'a Dbs,
+    /// What the system satisfies after the update this build follows.
+    outlook: Option<&'a Outlook>,
+    /// What is built because it was asked for, by name.
+    targets: HashMap<String, RpcPackage>,
     repo: Vec<String>,
     order: Vec<(RpcPackage, bool)>,
     visiting: HashSet<String>,
     planned: HashSet<String>,
+}
+
+impl Walk<'_> {
+    fn installed(&self, name: &str) -> bool {
+        match self.outlook {
+            Some(outlook) => outlook.after.has(name),
+            None => self.dbs.satisfied.contains_key(name),
+        }
+    }
+
+    fn in_repository(&self, name: &str) -> bool {
+        self.dbs.sync_names.contains(name)
+            || self.dbs.sync_provides.contains(name)
+            || self.outlook.is_some_and(|o| o.repos.has(name))
+    }
+
+    /// The other targets that `name`, with these dependencies, needs, found
+    /// through the installed packages. The search stops at a target: what
+    /// that one needs is its own visit's business.
+    fn needed_targets(&self, name: &str, deps: &[String]) -> Vec<RpcPackage> {
+        let mut found = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::from([name]);
+        let mut left: Vec<&str> = deps.iter().map(String::as_str).collect();
+        while let Some(dep) = left.pop() {
+            for package in self.dbs.satisfied.get(dep).into_iter().flatten() {
+                if !seen.insert(package) {
+                    continue;
+                }
+                if let Some(target) = self.targets.get(package) {
+                    found.push(target.clone());
+                } else if let Some(desc) = self.dbs.local.get(package) {
+                    left.extend(desc.all("DEPENDS").iter().map(|d| dep_name(d)));
+                }
+            }
+        }
+        found.sort_by(|a, b| a.name.cmp(&b.name));
+        found
+    }
+}
+
+fn importing_keys(base: &str) -> String {
+    format!("Importing the keys {base} is signed with")
 }
 
 /// What every build needs and a fresh Arch install may not have.
@@ -1162,7 +1428,63 @@ impl Source for Aur {
         let names: Vec<&str> = foreign.iter().map(Desc::name).collect();
         let info = self.info(&names)?;
         let local: Vec<(&str, &str)> = foreign.iter().map(|d| (d.name(), d.version())).collect();
-        Ok(self.updates_from(&local, &info))
+        let mut updates = self.updates_from(&local, &info);
+        for (name, gone) in Self::left_broken(&dbs, &foreign, &info) {
+            let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
+            let why = format!(
+                "Has to be built again: it needs {}, which this system no longer has.",
+                listed(&gone)
+            );
+            let known = updates.iter().position(|u| u.package.id == name);
+            let at = match (known, info.iter().find(|r| r.name == name)) {
+                (Some(at), _) => at,
+                (None, Some(record)) => {
+                    // Listed as an update from nothing, then given the
+                    // version it has: the AUR's is no newer.
+                    updates.extend(
+                        self.updates_from(&[(&name, "0:0-0")], std::slice::from_ref(record)),
+                    );
+                    let Some(update) = updates.last_mut().filter(|u| u.package.id == name) else {
+                        continue;
+                    };
+                    let installed = dbs.local.get(&name).map(|d| d.version().to_string());
+                    update.to = installed.clone().unwrap_or_default();
+                    update.from = installed;
+                    updates.len() - 1
+                }
+                (None, None) => continue,
+            };
+            updates[at].summary = Some(why);
+        }
+        Ok(updates)
+    }
+
+    /// The packages a system update breaks, built again straight after it
+    /// and before anything else the plan does, since whatever else is built
+    /// may need them.
+    fn rebuild(&self, outlook: &Outlook, rest: Vec<Step>) -> Result<Rebuilding> {
+        let dbs = self.dbs()?;
+        let records = self.records_to_rebuild(&dbs, &outlook.broken)?;
+        let why = Self::cannot_build(&dbs, outlook, &records);
+        if !why.is_empty() {
+            return Err(refusal(why));
+        }
+        let mut plan = self.resolve_records(records, Some(outlook)).map_err(|e| {
+            let mut why: Vec<String> = outlook.broken.iter().map(Broken::sentence).collect();
+            why.push(e.message);
+            refusal(why)
+        })?;
+        let rest = self.built_once(rest, &mut plan.builds);
+        let mut steps = self.resolved_steps(&plan);
+        steps.extend(rest);
+        Ok(Rebuilding {
+            tools: BUILD_TOOLS
+                .iter()
+                .filter(|t| !outlook.after.has(t))
+                .map(|t| t.to_string())
+                .collect(),
+            steps,
+        })
     }
 
     fn details(&self, id: &str) -> Result<Package> {
@@ -1378,7 +1700,7 @@ pub fn rank(term: &str, found: Vec<RpcPackage>, limit: usize) -> Vec<RpcPackage>
 
 /// `libalpm.so>=14` is a dependency on `libalpm.so`.
 fn dep_name(dep: &str) -> &str {
-    dep.split(['<', '>', '=', ':']).next().unwrap_or(dep).trim()
+    Dep::parse(dep).name
 }
 
 /// Percent-encode everything but RFC 3986's unreserved characters.
@@ -1474,6 +1796,7 @@ mod tests {
         assert_eq!(dep_name("python>=3.12"), "python");
         assert_eq!(dep_name("gtk3"), "gtk3");
         assert_eq!(dep_name("foo=1.0"), "foo");
+        assert_eq!(dep_name("lib:libfoo.so.1"), "lib:libfoo.so.1");
     }
 
     #[test]

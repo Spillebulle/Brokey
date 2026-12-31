@@ -658,7 +658,10 @@ fn an_install_builds_as_the_user_and_every_root_step_goes_through_the_helper() {
                     &cache.join("bar").display().to_string()
                 ])
             ),
-            ("makepkg".into(), s(&["--force", "--clean", "--noconfirm"])),
+            (
+                "makepkg".into(),
+                s(&["--force", "--clean", "--cleanbuild", "--noconfirm"])
+            ),
             (
                 "pacman".into(),
                 s(&[
@@ -688,7 +691,10 @@ fn an_install_builds_as_the_user_and_every_root_step_goes_through_the_helper() {
                     "1234567890ABCDEF1234567890ABCDEF12345678".into()
                 ]
             ),
-            ("makepkg".into(), s(&["--force", "--clean", "--noconfirm"])),
+            (
+                "makepkg".into(),
+                s(&["--force", "--clean", "--cleanbuild", "--noconfirm"])
+            ),
             (
                 "pacman".into(),
                 s(&[
@@ -746,6 +752,7 @@ fn an_install_builds_as_the_user_and_every_root_step_goes_through_the_helper() {
             id: "p".into(),
             ops: Vec::new(),
             steps: vec![step.clone()],
+            rebuilds: Vec::new(),
         };
         allow::validate_with(&plan, &allowed).unwrap_or_else(|e| panic!("{e}: {step:?}"));
     }

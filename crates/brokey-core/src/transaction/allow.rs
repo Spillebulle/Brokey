@@ -1476,6 +1476,28 @@ fn check_command(command: &Command, allowed: &Allowed) -> Result<(), String> {
     }
 }
 
+/// How a system update is told to take one dependency for granted, followed
+/// by `name=version`. It lets an update in that a package from the AUR
+/// blocks, when the same plan builds that package again; see
+/// `plan/rebuild.rs`. One argument rather than two, so that the value can
+/// never be read as a package name.
+pub const ASSUME_INSTALLED: &str = "--assume-installed=";
+
+/// Whether `value` is one `name=version` and nothing else: a name as pacman
+/// writes one, with a colon for `lib:libfoo.so.1`, and an exact version. A
+/// comma would make it a list, and `<` or `>` a range.
+#[cfg(unix)]
+fn is_assumption(value: &str) -> bool {
+    let shaped = |text: &str, first: &str, marks: &str| {
+        text.chars().enumerate().all(|(i, c)| {
+            c.is_ascii_alphanumeric() || (if i == 0 { first } else { marks }).contains(c)
+        }) && !text.is_empty()
+    };
+    value
+        .split_once('=')
+        .is_some_and(|(name, version)| shaped(name, "_", "@._+-:") && shaped(version, "", "._+-:~"))
+}
+
 /// `pacman` takes its operation as the first argument and nothing else looks
 /// like one, so the check is positional rather than the verb-anywhere shape
 /// the other tools get.
@@ -1499,6 +1521,16 @@ fn pacman(args: &[&str], allowed: &Allowed) -> Result<(), String> {
     };
     let (options, positionals) = split(&args[1..]);
     for option in options {
+        if let Some(value) = option.strip_prefix(ASSUME_INSTALLED)
+            && *verb == "-Syu"
+        {
+            if !is_assumption(value) {
+                return Err(format!(
+                    "{value} is not a name and a version, which is all {ASSUME_INSTALLED} may carry."
+                ));
+            }
+            continue;
+        }
         if !OPTIONS.contains(&option) {
             return Err(format!(
                 "The option {option} is not allowed for pacman {verb}."
@@ -2001,6 +2033,7 @@ mod tests {
             id: "test".to_string(),
             ops: Vec::new(),
             steps,
+            rebuilds: Vec::new(),
         }
     }
 
@@ -2151,6 +2184,89 @@ mod tests {
     /// installs: Flathub added, snapd's socket enabled, the `/snap` link,
     /// and the wait for snapd to seed.
     /// Every other spelling of each is refused.
+    #[test]
+    fn a_system_update_may_take_a_dependency_for_granted_and_nothing_else_may() {
+        let assume = |value: &str| format!("--assume-installed={value}");
+        for value in [
+            "libjxl.so=0.12-64",
+            "libstdc++.so=6-64",
+            "foo=1:2.3+r4.gabc_1~rc1-1.1",
+            "python-pyqt6.sip=13.9.1-1",
+            "lib:libfoo.so.1=1.0-1",
+        ] {
+            ok("pacman", &["-Syu", "--noconfirm", &assume(value)]);
+        }
+        ok(
+            "pacman",
+            &[
+                "-Syu",
+                "--noconfirm",
+                "--needed",
+                &assume("libjxl.so=0.12-64"),
+                &assume("libjxl_threads.so=0.12-64"),
+                "steam",
+            ],
+        );
+        // Only with a whole-system update.
+        for verb in ["-S", "-Rs", "-U"] {
+            refused("pacman", &[verb, &assume("foo=1"), "foo"]);
+        }
+        refused(
+            "pacman",
+            &[
+                "-U",
+                &assume("foo=1"),
+                "/var/cache/pacman/pkg/foo-1-1-any.pkg.tar.zst",
+            ],
+        );
+        // Only a name and a version. pacman splits the value at commas.
+        for value in [
+            "",
+            "=",
+            "foo",
+            "foo=",
+            "=1",
+            "foo>=1",
+            "foo<2",
+            "foo=1,bar=2",
+            "foo,bar=1",
+            "foo=1=2",
+            "foo= 1",
+            "foo =1",
+            "foo=1 --nodeps",
+            "foo=-1",
+            "-foo=1",
+            ".foo=1",
+            "foo=/etc/passwd",
+            "../foo=1",
+            "foo=$(id)",
+            "foo=*",
+            "fo\u{f6}=1",
+        ] {
+            refused("pacman", &["-Syu", "--noconfirm", &assume(value)]);
+        }
+        // As two arguments the value would be a package name.
+        refused(
+            "pacman",
+            &["-Syu", "--noconfirm", "--assume-installed", "foo=1"],
+        );
+        refused("pacman", &["-Syu", "--assume-installedfoo=1"]);
+        for option in [
+            "-d",
+            "-dd",
+            "--nodeps",
+            "--overwrite=*",
+            "--overwrite",
+            "--ignore=foo",
+            "--ignore",
+            "--ignoregroup=foo",
+            "--dbonly",
+            "--noscriptlet",
+        ] {
+            refused("pacman", &["-Syu", "--noconfirm", option]);
+        }
+    }
+
     #[test]
     fn setting_a_source_up_is_exactly_four_commands() {
         for (name, url) in FLATHUB_REMOTES {
@@ -2551,6 +2667,7 @@ mod windows_tests {
             id: "test".to_string(),
             ops: Vec::new(),
             steps,
+            rebuilds: Vec::new(),
         }
     }
 
@@ -3865,6 +3982,7 @@ mod internal_tests {
             id: "test".to_string(),
             ops: Vec::new(),
             steps,
+            rebuilds: Vec::new(),
         }
     }
 

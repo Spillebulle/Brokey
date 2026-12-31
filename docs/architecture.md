@@ -166,6 +166,12 @@ colour in this family means state.
   the Updates page lets a subset be ticked, and on pacman it draws a notice
   saying that updating any pacman package updates every pacman package. The
   notice is not a dialog and does not block.
+- **An AUR package never blocks a system update.** Every plan with a
+  `pacman -Syu` in it is checked against the installed packages first. What
+  it would leave without a library is built again from the AUR in the same
+  change, straight after the update, with `--assume-installed` for exactly
+  those dependencies; what cannot be built again is named, and nothing starts.
+  See `docs/superpowers/specs/2026-12-31-aur-blocks-update-design.md`.
 - **The window has no root.** Every privileged step goes through the helper
   and its closed list. A new privileged operation is a new entry in that list
   with a test, not a new `pkexec` call site.

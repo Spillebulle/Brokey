@@ -62,6 +62,7 @@ pub fn wrap(steps: Vec<Step>) -> Plan {
         id: brokey_core::transaction::plan::new_id(),
         ops: Vec::new(),
         steps,
+        rebuilds: Vec::new(),
     }
 }
 

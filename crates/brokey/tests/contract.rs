@@ -465,6 +465,11 @@ fn plan() -> Plan {
         id: "plan-1".into(),
         ops: every_op(),
         steps: vec![step()],
+        rebuilds: vec![brokey_core::Rebuild {
+            name: "python-dlib".into(),
+            needs: vec!["libjxl.so=0.12-64".into()],
+            used_by: vec!["howdy".into()],
+        }],
     }
 }
 

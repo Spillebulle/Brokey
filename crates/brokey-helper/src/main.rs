@@ -1067,6 +1067,7 @@ mod tests {
                 needs_root: true,
                 weight: 1,
             }],
+            rebuilds: Vec::new(),
         }
     }
 
@@ -1087,6 +1088,7 @@ mod tests {
                 needs_root: true,
                 weight: 1,
             }],
+            rebuilds: Vec::new(),
         }
     }
 
@@ -1129,6 +1131,7 @@ mod tests {
                 needs_root: true,
                 weight: 1,
             }],
+            rebuilds: Vec::new(),
         };
         format!(
             "{}\n",
@@ -1278,6 +1281,7 @@ mod tests {
                 needs_root: true,
                 weight: 1,
             }],
+            rebuilds: Vec::new(),
         }
     }
 

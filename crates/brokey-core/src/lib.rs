@@ -22,6 +22,7 @@ pub mod startup;
 pub mod system;
 pub mod transaction;
 pub mod updates;
+pub mod upgrade;
 pub mod vercmp;
 
 pub use model::*;
@@ -214,6 +215,31 @@ pub trait Source: Send + Sync {
         Vec::new()
     }
 
+    /// What bringing the whole system up to date through this source would
+    /// break, with the packages named in `targets` installed along with it
+    /// and those in `removed` gone before it. `None` from a source without
+    /// such an update, which is every one but pacman, and when it cannot be
+    /// told. May refresh the source's own lists first, as
+    /// [`Source::refresh_index`] does.
+    fn upgrade_outlook(
+        &self,
+        _targets: &[String],
+        _removed: &[String],
+    ) -> Option<upgrade::Outlook> {
+        None
+    }
+
+    /// How the packages a system update breaks are built again. `rest` is
+    /// what the plan does after the update; the answer has it too, less
+    /// what would be built twice. `Err` says which package cannot be
+    /// rebuilt and what to do. Only the AUR source answers.
+    fn rebuild(&self, _outlook: &upgrade::Outlook, _rest: Vec<Step>) -> Result<Rebuilding> {
+        Err(Error::from_source(
+            self.kind(),
+            format!("{} does not build packages.", self.kind().label()),
+        ))
+    }
+
     /// Whether the package `id` was installed by the user rather than
     /// pulled in as a dependency. `None` when this source cannot say.
     fn installed_explicitly(&self, _id: &str) -> Option<bool> {
@@ -255,6 +281,16 @@ pub struct Setup {
     /// The sentence the confirm dialog shows: "Flatpak is not installed.
     /// It is installed and Flathub is added."
     pub notice: String,
+}
+
+/// What follows a system update that breaks something. See
+/// [`Source::rebuild`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rebuilding {
+    /// Packages the builds need that are not installed (`base-devel`,
+    /// `git`), to install with the update.
+    pub tools: Vec<String>,
+    pub steps: Vec<Step>,
 }
 
 /// The sources this machine has, and the operations across them.

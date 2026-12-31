@@ -18,9 +18,14 @@
 //! pacman, makepkg and the AUR steps run with `LC_ALL=C.UTF-8`, which is
 //! what makes their English output something to match on.
 
+use crate::upgrade::{Origin, broken_sentence, listed};
 use regex::Regex;
 use std::collections::VecDeque;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+
+/// Where an installed package comes from, by name, asked only when a
+/// failure turns on it. `None` when it cannot be told.
+pub type Origins = Arc<dyn Fn(&str) -> Option<Origin> + Send + Sync>;
 
 /// How many of a step's most recent lines are kept for diagnosis. A failing
 /// tool says why at the end; a build log can run to tens of thousands of
@@ -54,8 +59,9 @@ pub const RESTART_DRIVER: &str =
     "The graphics driver changed. Restart the computer to start using it.";
 
 /// Reads a plan's output as it streams past.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Transcript {
+    origins: Option<Origins>,
     /// The current step's last [`KEPT`] lines.
     step: VecDeque<String>,
     /// Packages a pacman transaction installed or upgraded, by name, in
@@ -73,6 +79,14 @@ pub struct Transcript {
 impl Transcript {
     pub fn new() -> Transcript {
         Transcript::default()
+    }
+
+    /// A transcript that can ask where a package comes from.
+    pub fn with_origins(origins: Option<Origins>) -> Transcript {
+        Transcript {
+            origins,
+            ..Transcript::default()
+        }
     }
 
     /// A new step begins; what the last one printed is no longer evidence.
@@ -115,7 +129,8 @@ impl Transcript {
     /// the caller keeps its own sentence.
     pub fn failure(&self, title: &str) -> Option<String> {
         let lines: Vec<&str> = self.step.iter().map(String::as_str).collect();
-        diagnose(&lines).map(|why| format!("{title} failed. {why}"))
+        let origin = |name: &str| self.origins.as_ref().and_then(|ask| ask(name));
+        diagnose_with(&lines, &origin).map(|why| format!("{title} failed. {why}"))
     }
 
     /// What the user should know once the plan has finished, in order.
@@ -162,14 +177,24 @@ impl Transcript {
     }
 }
 
-/// The cause the lines show, as a sentence, checked most specific first.
+/// [`diagnose_with`], knowing nothing about where packages come from.
 pub fn diagnose(lines: &[&str]) -> Option<String> {
+    diagnose_with(lines, &|_| None)
+}
+
+/// The cause the lines show, as a sentence, checked most specific first.
+/// `origin` says where an installed package comes from, which decides what
+/// to do about one that is in the way.
+pub fn diagnose_with(lines: &[&str], origin: &dyn Fn(&str) -> Option<Origin>) -> Option<String> {
     let any = |needles: &[&str]| lines.iter().any(|l| needles.iter().any(|n| l.contains(n)));
 
     if any(&["unable to lock database", "could not lock database"]) {
         return Some(LOCKED.to_string());
     }
     if let Some(sentence) = conflict(lines) {
+        return Some(sentence);
+    }
+    if let Some(sentence) = left_behind(lines, origin) {
         return Some(sentence);
     }
     if let Some(path) = lines.iter().find_map(|l| existing_file(l)) {
@@ -271,6 +296,96 @@ fn conflict(lines: &[&str]) -> Option<String> {
              then try again."
                 .to_string()
         })
+}
+
+/// How many packages in the way are named before the log is pointed at.
+const NAMED: usize = 3;
+
+/// ":: installing libfoo (2-1) breaks dependency 'libfoo.so=1-64' required
+/// by bar", or "removing libfoo breaks …": an installed package needs what
+/// the change takes away. The planner looks for this before it starts, so
+/// here it means that the package lists changed in between, and pacman has
+/// fetched the new ones by now: starting again plans with them.
+fn left_behind(lines: &[&str], origin: &dyn Fn(&str) -> Option<Origin>) -> Option<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r"::\s+(?:installing (\S+) \([^)]*\)|removing (\S+)) breaks dependency '([^']+)' required by (\S+)",
+        )
+        .expect("a valid pattern")
+    });
+    // Who is in the way, what it needs and what takes that away.
+    let mut stuck: Vec<(&str, Vec<&str>, Vec<&str>)> = Vec::new();
+    for found in lines.iter().filter_map(|l| re.captures(l)) {
+        let part = |i: usize| found.get(i).map(|m| m.as_str());
+        let (Some(cause), Some(dep), Some(who)) = (part(1).or(part(2)), part(3), part(4)) else {
+            continue;
+        };
+        let at = stuck.iter().position(|(w, _, _)| *w == who);
+        let at = at.unwrap_or_else(|| {
+            stuck.push((who, Vec::new(), Vec::new()));
+            stuck.len() - 1
+        });
+        if !stuck[at].1.contains(&dep) {
+            stuck[at].1.push(dep);
+        }
+        if !stuck[at].2.contains(&cause) {
+            stuck[at].2.push(cause);
+        }
+    }
+    if stuck.is_empty() {
+        return None;
+    }
+    let more = stuck.len().saturating_sub(NAMED);
+    stuck.truncate(NAMED);
+    let mut out: Vec<String> = stuck
+        .iter()
+        .map(|(who, deps, causes)| broken_sentence(who, deps, causes))
+        .collect();
+    match more {
+        0 => {}
+        1 => out.push("The log names one more package like it.".to_string()),
+        n => out.push(format!("The log names {n} more packages like it.")),
+    }
+    out.push("Nothing was changed by this step.".to_string());
+    let names: Vec<&str> = stuck.iter().map(|(who, _, _)| *who).collect();
+    // `pacman -U`, which installs what was built, says this first.
+    if lines.iter().any(|l| l.starts_with("loading packages")) {
+        let names = listed(&names);
+        out.push(format!("Update or remove {names} first, and try again."));
+        return Some(out.join(" "));
+    }
+    let mut foreign: Vec<&str> = Vec::new();
+    let mut unknown: Vec<&str> = Vec::new();
+    for (who, _, causes) in &stuck {
+        match origin(who) {
+            Some(Origin::Foreign) => foreign.push(who),
+            Some(other) => out.push(other.advice(who, causes)),
+            None => unknown.push(who),
+        }
+    }
+    if !foreign.is_empty() {
+        let (was, it) = if foreign.len() == 1 {
+            ("was", "it")
+        } else {
+            ("were", "them")
+        };
+        out.push(format!(
+            "{} {was} built from the AUR or by hand, and the package lists have changed since this \
+             was planned. Start it again: Brokey then updates the system and builds {it} again in \
+             the same change, or says why it cannot.",
+            listed(&foreign)
+        ));
+    }
+    if !unknown.is_empty() {
+        let names = listed(&unknown);
+        out.push(format!(
+            "If {names} came from the AUR, start this again: Brokey then updates the system and \
+             builds it again in the same change. If it came from the repositories, they are out of \
+             step with each other, which usually clears within a day or two."
+        ));
+    }
+    Some(out.join(" "))
 }
 
 /// "foo: /usr/bin/foo exists in filesystem" or "/usr/bin/foo exists in
@@ -458,6 +573,88 @@ mod tests {
         assert!(s.contains("Remove iptables first"), "{s}");
         let s = says(&["error: unresolvable package conflicts detected"]);
         assert!(s.starts_with("Two packages"), "{s}");
+    }
+
+    /// What pacman printed on 31 December 2026, the `::` lines on stdout and
+    /// the last on stderr.
+    const LEFT_BEHIND: [&str; 4] = [
+        ":: Starting full system upgrade...",
+        ":: installing libjxl (0.13.0-1.1) breaks dependency 'libjxl.so=0.12-64' required by python-dlib",
+        ":: installing libjxl (0.13.0-1.1) breaks dependency 'libjxl_threads.so=0.12-64' required by python-dlib",
+        "error: failed to prepare transaction (could not satisfy dependencies)",
+    ];
+
+    #[test]
+    fn a_package_left_behind_by_an_update_is_named_with_what_it_needs() {
+        let s = diagnose_with(&LEFT_BEHIND, &|_| Some(Origin::Foreign)).unwrap();
+        assert!(
+            s.starts_with(
+                "python-dlib needs libjxl.so=0.12-64 and libjxl_threads.so=0.12-64, which the update of libjxl takes away."
+            ),
+            "{s}"
+        );
+        assert!(s.contains("built from the AUR or by hand"), "{s}");
+        assert!(s.contains("Nothing was changed by this step"), "{s}");
+        assert!(s.contains("Start it again"), "{s}");
+    }
+
+    #[test]
+    fn a_repository_package_left_behind_is_a_matter_of_waiting() {
+        let s = diagnose_with(&LEFT_BEHIND, &|_| {
+            Some(Origin::Repository {
+                repo: "extra".into(),
+            })
+        })
+        .unwrap();
+        assert!(s.contains("the extra repository"), "{s}");
+        assert!(s.contains("try again later"), "{s}");
+        assert!(!s.contains("AUR"), "{s}");
+        assert!(!s.contains("Start it again"), "{s}");
+    }
+
+    #[test]
+    fn a_package_left_behind_of_unknown_origin_gets_both_answers() {
+        let s = says(&LEFT_BEHIND);
+        assert!(s.starts_with("python-dlib needs libjxl.so=0.12-64"), "{s}");
+        assert!(s.contains("AUR"), "{s}");
+        assert!(s.contains("repositories"), "{s}");
+    }
+
+    #[test]
+    fn several_packages_left_behind_are_each_named() {
+        let s = diagnose_with(
+            &[
+                ":: installing libfoo (2-1) breaks dependency 'libfoo.so=1-64' required by one",
+                ":: removing oldlib breaks dependency 'oldlib' required by two",
+                "error: failed to prepare transaction (could not satisfy dependencies)",
+            ],
+            &|_| Some(Origin::Foreign),
+        )
+        .unwrap();
+        assert!(s.contains("one needs libfoo.so=1-64"), "{s}");
+        assert!(
+            s.contains("two needs oldlib, which the update of oldlib takes away"),
+            "{s}"
+        );
+        assert!(s.contains("one and two were built"), "{s}");
+    }
+
+    #[test]
+    fn installing_a_built_package_that_would_break_another_says_so() {
+        // `pacman -U` begins with this line; no system update is involved.
+        let s = diagnose_with(
+            &[
+                "loading packages...",
+                "resolving dependencies...",
+                ":: installing libx (2-1) breaks dependency 'libx.so=1-64' required by app",
+                "error: failed to prepare transaction (could not satisfy dependencies)",
+            ],
+            &|_| Some(Origin::Foreign),
+        )
+        .unwrap();
+        assert!(s.contains("app needs libx.so=1-64"), "{s}");
+        assert!(s.contains("Update or remove app first"), "{s}");
+        assert!(!s.contains("updates the system"), "{s}");
     }
 
     #[test]

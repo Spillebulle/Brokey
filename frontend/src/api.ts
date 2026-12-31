@@ -106,7 +106,7 @@ export function run_plan(ops: Op[]): Promise<PlanStatus> {
     const known = (await active_plans()).find((s) => s.plan.id === id);
     return (
       known ?? {
-        plan: { id, ops, steps: [] },
+        plan: { id, ops, steps: [], rebuilds: [] },
         state: "running",
         events: [],
         started: Math.floor(Date.now() / 1000),

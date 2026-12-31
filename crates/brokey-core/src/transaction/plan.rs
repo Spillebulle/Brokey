@@ -19,6 +19,7 @@ use crate::model::*;
 use crate::{Result, Store};
 
 pub mod cleanup;
+pub mod rebuild;
 pub use cleanup::Planning;
 
 /// The sentence the Updates page shows beside a pacman update that is not
@@ -106,13 +107,14 @@ pub fn build_in(store: &Store, ops: &[Op], planning: &Planning) -> Result<Plan> 
     let Gatherer {
         expanded, gathered, ..
     } = gatherer;
-    let mut steps = batch(order(gathered), &expanded);
+    let (mut steps, rebuilds) = rebuild::mend(store, batch(order(gathered), &expanded))?;
     let waiting = cleanup::empty_waiting(&steps, planning);
     steps.extend(waiting);
     Ok(Plan {
         id: new_id(),
         ops: ops.to_vec(),
         steps,
+        rebuilds,
     })
 }
 

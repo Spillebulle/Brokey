@@ -126,7 +126,12 @@ crates/brokey-core/src/
                     installed application's own icon)
   appstream/        catalogue XML parser, icon resolution, index
   group.rs          packages -> apps. Pure. Fixture-tested
+  upgrade.rs        what a `pacman -Syu` would break among the installed
+                    packages, by libalpm's own rules. Pure
   transaction/      Plan building and the Runner (spawns the helper and user-session steps)
+    plan/rebuild.rs a plan with a `pacman -Syu` that leaves an AUR package
+                    behind also builds that package again, or is refused
+                    with the reason; runs on every plan
     plan/cleanup.rs the cleanup's planning: wait and scan after a removal,
                     forced removal, clearing, restoring, emptying, and the
                     uninstaller that elevates itself

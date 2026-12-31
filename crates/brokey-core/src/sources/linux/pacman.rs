@@ -26,6 +26,7 @@ use super::alpmdb::{Desc, LocalDb, SyncDb, glob_matches, is_package_name, read_i
 use crate::appstream::{Catalogue, Component};
 use crate::http::Client;
 use crate::model::*;
+use crate::upgrade::{Machine, Origin, Outlook, Pkg, Repo};
 use crate::vercmp::vercmp;
 use crate::{Error, Op, Query, Result, Source};
 use std::cmp::Ordering;
@@ -43,6 +44,15 @@ const MIRRORS_TRIED: usize = 3;
 /// parallel and each request is cut off at the deadline, so an updates
 /// check never waits longer than this on a mirror that answers slowly.
 pub const REFRESH_BUDGET: Duration = Duration::from_secs(20);
+
+/// How old Brokey's own copy of the package lists may be when a system
+/// update is planned. The update downloads the lists first, so what it
+/// would break can only be told from fresh ones.
+const FRESH_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// How long planning waits for fresh lists. The confirm step is waiting for
+/// the plan, and older lists still answer.
+const FRESH_BUDGET: Duration = Duration::from_secs(5);
 
 /// What a repository is marked with when the deadline passed before any of
 /// its mirrors could be asked.
@@ -378,11 +388,18 @@ pub struct Pacman {
     /// package's files only change when its version does.
     entries: Mutex<HashMap<String, Option<crate::launch::EntryInfo>>>,
     icon_roots: std::sync::OnceLock<Vec<PathBuf>>,
+    /// Whether planning a system update may fetch fresh lists: the
+    /// application's own source does, one over a fixture does not.
+    freshens: bool,
+    /// When this process last asked the mirrors.
+    asked_mirrors: Mutex<Option<Instant>>,
 }
 
 impl Pacman {
     pub fn new(_system: &SystemInfo, catalogue: Arc<Catalogue>) -> Pacman {
-        Pacman::with_paths(Paths::system(), catalogue)
+        let mut pacman = Pacman::with_paths(Paths::system(), catalogue);
+        pacman.freshens = true;
+        pacman
     }
 
     pub fn with_paths(paths: Paths, catalogue: Arc<Catalogue>) -> Pacman {
@@ -393,7 +410,52 @@ impl Pacman {
             root: PathBuf::from("/"),
             entries: Mutex::new(HashMap::new()),
             icon_roots: std::sync::OnceLock::new(),
+            freshens: false,
+            asked_mirrors: Mutex::new(None),
         }
+    }
+
+    /// Fetch the lists into the cache unless that was done a moment ago. A
+    /// failure is logged and no more: the lists on disk answer then, and
+    /// pacman itself has the last word when the plan runs.
+    fn freshen(&self) {
+        let recent = |at: &Option<Instant>| at.is_some_and(|t| t.elapsed() < FRESH_FOR);
+        if !self.freshens || recent(&self.asked_mirrors.lock().unwrap_or_else(|p| p.into_inner())) {
+            return;
+        }
+        match self.refresh_with_deadline(&Client::shared(), Instant::now() + FRESH_BUDGET) {
+            Ok(done) => {
+                for (repo, why) in &done.failed {
+                    log::warn!("pacman: planning with an older list of {repo}: {why}");
+                }
+            }
+            Err(e) => log::warn!("pacman: planning with older lists: {}", e.message),
+        }
+    }
+
+    /// Ask `f` about the machine as the upgrade prediction sees it, with
+    /// the newest lists there are.
+    fn with_machine<R>(loaded: &Loaded, f: impl FnOnce(&Machine) -> R) -> R {
+        let ignored = |p: &Pkg| is_ignored(&loaded.options, p.name, p.groups);
+        f(&Machine {
+            installed: loaded.local.packages.values().map(Desc::pkg).collect(),
+            repos: loaded
+                .for_updates()
+                .dbs
+                .iter()
+                .map(|db| Repo::new(&db.repo, db.packages.values().map(Desc::pkg)))
+                .collect(),
+            ignored: &ignored,
+        })
+    }
+
+    /// Where an installed package comes from, and so who can rebuild it.
+    /// `None` when it is not installed, or when the databases cannot be
+    /// read and nothing can be claimed.
+    pub fn origin_of(&self, name: &str) -> Option<Origin> {
+        let loaded = self.loaded().ok().filter(|l| l.broken.is_empty())?;
+        let package = loaded.local.get(name)?;
+        Some(Self::with_machine(&loaded, |m| m.origin(&package.pkg())))
     }
 
     /// Read installed files, and icon themes, under `root` instead of `/`.
@@ -517,6 +579,7 @@ impl Pacman {
     /// deadline, and a repository that could not be started before it is
     /// listed as failed with [`SKIPPED_FOR_TIME`].
     pub fn refresh_with_deadline(&self, client: &Client, deadline: Instant) -> Result<Refreshed> {
+        *self.asked_mirrors.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
         let conf = std::fs::read_to_string(&self.paths.conf).map_err(|e| {
             self.error(format!(
                 "Could not read {}: {e}. The repositories are not known without it.",
@@ -1070,6 +1133,24 @@ impl Source for Pacman {
             .collect()
     }
 
+    fn upgrade_outlook(&self, targets: &[String], removed: &[String]) -> Option<Outlook> {
+        self.freshen();
+        let loaded = match self.loaded() {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                log::warn!("pacman: what an update breaks is not known: {}", e.message);
+                return None;
+            }
+        };
+        if !loaded.broken.is_empty() {
+            // Half the repositories would look as if they had dropped their
+            // packages. pacman judges for itself when the plan runs.
+            log::warn!("pacman: what an update breaks is not known while a list cannot be read");
+            return None;
+        }
+        Some(Self::with_machine(&loaded, |m| m.outlook(targets, removed)))
+    }
+
     /// No `%REASON%` in the package's `desc`, or a reason of 0.
     fn installed_explicitly(&self, id: &str) -> Option<bool> {
         super::alpmdb::installed_explicitly(&self.paths.local_dir, id)
@@ -1185,6 +1266,10 @@ impl Source for Arc<Pacman> {
 
     fn installed_explicitly(&self, id: &str) -> Option<bool> {
         Source::installed_explicitly(self.as_ref(), id)
+    }
+
+    fn upgrade_outlook(&self, targets: &[String], removed: &[String]) -> Option<Outlook> {
+        Source::upgrade_outlook(self.as_ref(), targets, removed)
     }
 
     fn plan(&self, op: &Op) -> Result<Vec<Step>> {

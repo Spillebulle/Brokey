@@ -569,7 +569,7 @@ fn plan(args: &[String]) -> i32 {
         "{}",
         plan_text(
             &plan,
-            &logic::notices(&store, &ops),
+            &logic::notices(&store, &plan),
             store.system.platform,
             terminal_width()
         )
@@ -1469,6 +1469,7 @@ Firmware  no                            Firmware is not installed.
                     true,
                 ),
             ],
+            rebuilds: Vec::new(),
         };
         let text = plan_text(
             &plan,
@@ -1491,7 +1492,8 @@ Note: Flatpak is not installed. It is installed and Flathub is added.
                 &Plan {
                     id: "p".into(),
                     ops: Vec::new(),
-                    steps: Vec::new()
+                    steps: Vec::new(),
+                    rebuilds: Vec::new(),
                 },
                 &[],
                 Platform::Linux,
@@ -1525,6 +1527,7 @@ Note: Flatpak is not installed. It is installed and Flathub is added.
                 needs_root: true,
                 weight: 1,
             }],
+            rebuilds: Vec::new(),
         };
         let text = plan_text(&plan, &[], Platform::Windows, None);
         assert!(

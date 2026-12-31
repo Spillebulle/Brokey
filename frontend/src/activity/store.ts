@@ -32,7 +32,7 @@ interface ActivityState {
 /** An event can arrive before run_plan has returned; a stub holds it until the plan is known. */
 function stub(id: string): PlanStatus {
   return {
-    plan: { id, ops: [], steps: [] },
+    plan: { id, ops: [], steps: [], rebuilds: [] },
     state: "pending",
     events: [],
     started: Math.floor(Date.now() / 1000),

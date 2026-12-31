@@ -49,8 +49,9 @@ use crate::cleanup::internal::{self, InternalContext, Scans};
 use crate::model::*;
 use crate::transaction::CancelToken;
 use crate::transaction::allow::{self, Allowed};
-use crate::transaction::diagnose::{self, Transcript};
+use crate::transaction::diagnose::{self, Origins, Transcript};
 use crate::transaction::elevate;
+use crate::transaction::plan::rebuild;
 use crate::transaction::progress::{self, ProgressParser};
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
@@ -151,6 +152,9 @@ pub struct Runner {
     finished: Arc<AtomicBool>,
     /// The scans this session has made, shared with every runner.
     scans: Scans,
+    /// Where an installed package comes from, for a failure that turns on
+    /// one.
+    origins: Option<Origins>,
 }
 
 impl Default for Runner {
@@ -185,6 +189,7 @@ impl Runner {
             pacman_lock: pacman_lock_file(),
             finished: Arc::new(AtomicBool::new(false)),
             scans: Scans::default(),
+            origins: package_origins(),
         }
     }
 
@@ -256,6 +261,13 @@ impl Runner {
     /// that made them.
     pub fn with_scans(mut self, scans: Scans) -> Runner {
         self.scans = scans;
+        self
+    }
+
+    /// Ask this for where an installed package comes from. `Runner::new`
+    /// asks pacman's databases on a machine that has them.
+    pub fn with_origins(mut self, origins: Origins) -> Runner {
+        self.origins = Some(origins);
         self
     }
 
@@ -402,7 +414,7 @@ impl Runner {
         {
             ended.close();
         }
-        let mut transcript = Transcript::new();
+        let mut transcript = Transcript::with_origins(self.origins.clone());
         let outcome = self.execute_steps(plan, sink, session, &mut transcript);
         let keep = self.kept.is_some() && session.as_mut().is_some_and(|s| !s.has_exited());
         if !keep && let Some(ended) = session.take() {
@@ -462,14 +474,22 @@ impl Runner {
             }
         }
         let mut state = ProgressState::new(&plan.steps);
+        // Wherever it stops, a system update that is in stays in, and what
+        // it left behind has to be said.
+        let stop = |message: String, state: &ProgressState| {
+            fail(match rebuild::left_behind(plan, &state.done) {
+                Some(left) => format!("{message} {left}"),
+                None => message,
+            })
+        };
         for run in &runs {
             if self.cancel.is_cancelled() {
-                return fail(CANCELLED.to_string());
+                return stop(CANCELLED.to_string(), &state);
             }
             if run.root
                 && let Err(message) = self.wait_for_pacman(plan, run, &state, sink)
             {
-                return fail(message);
+                return stop(message, &state);
             }
             let result = match &helper {
                 Some(helper) if run.root => {
@@ -478,7 +498,7 @@ impl Runner {
                 _ => self.run_session(plan, run.first, &mut state, sink, transcript),
             };
             if let Err(message) = result {
-                return fail(message);
+                return stop(message, &state);
             }
         }
         let message = crate::startup::switch::summary(plan)
@@ -984,6 +1004,24 @@ impl HelperSession {
     }
 }
 
+/// What pacman's databases say about where a package comes from. They are
+/// read when a failure first asks, not before.
+#[cfg(unix)]
+fn package_origins() -> Option<Origins> {
+    use crate::sources::linux::pacman::{Pacman, Paths};
+    let paths = Paths::system();
+    if !paths.local_dir.is_dir() {
+        return None;
+    }
+    let pacman = Pacman::with_paths(paths, Arc::default());
+    Some(Arc::new(move |name: &str| pacman.origin_of(name)))
+}
+
+#[cfg(not(unix))]
+fn package_origins() -> Option<Origins> {
+    None
+}
+
 /// `db.lck` in the `DBPath` this machine's `pacman.conf` names, when this
 /// machine has pacman at all.
 #[cfg(unix)]
@@ -1068,6 +1106,7 @@ fn sub_plan(plan: &Plan, run: &Run) -> Plan {
         id: plan.id.clone(),
         ops: plan.ops.clone(),
         steps: plan.steps[run.first..run.first + run.len].to_vec(),
+        rebuilds: Vec::new(),
     }
 }
 
@@ -1503,6 +1542,7 @@ mod tests {
                     weight: 1,
                 })
                 .collect(),
+            rebuilds: Vec::new(),
         }
     }
 
@@ -1970,6 +2010,7 @@ mod tests {
             id: "p".to_string(),
             ops: Vec::new(),
             steps: vec![install.clone()],
+            rebuilds: Vec::new(),
         };
         resolve_built(&mut plan).unwrap();
         assert_eq!(
@@ -1986,6 +2027,7 @@ mod tests {
             id: "p".to_string(),
             ops: Vec::new(),
             steps: vec![install],
+            rebuilds: Vec::new(),
         };
         let e = resolve_built(&mut plan).unwrap_err();
         assert!(

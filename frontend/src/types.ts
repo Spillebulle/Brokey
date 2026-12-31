@@ -234,6 +234,17 @@ export interface Plan {
   id: string;
   ops: Op[];
   steps: Step[];
+  /** Installed packages the plan's system update breaks, which it builds again straight after it. */
+  rebuilds: Rebuild[];
+}
+
+/** An installed AUR package a system update leaves behind and the same plan builds again. */
+export interface Rebuild {
+  name: string;
+  /** The dependencies the update takes away: `libfoo.so=1-64`. */
+  needs: string[];
+  /** Installed packages that need this one and do not work either until it is built. */
+  used_by: string[];
 }
 
 /** `#[serde(tag = "event", rename_all = "snake_case")]`. `fraction` is null whenever the total is not known. */
