@@ -11,24 +11,24 @@
 
 ## Download
 
-**Brokey 0.1.11** · [All files and checksums](https://github.com/Spillebulle/Brokey/releases/latest)
+**Brokey 0.1.12** · [All files and checksums](https://github.com/Spillebulle/Brokey/releases/latest)
 
 | System | x86-64 | ARM64 |
 |---|---|---|
-| Windows 11, Windows 10 | [Installer](https://github.com/Spillebulle/Brokey/releases/download/v0.1.11/brokey-setup-0.1.11-x64.exe) | [Installer](https://github.com/Spillebulle/Brokey/releases/download/v0.1.11/brokey-setup-0.1.11-arm64.exe) |
-| Debian, Ubuntu, Mint | [`.deb`](https://github.com/Spillebulle/Brokey/releases/download/v0.1.11/brokey_0.1.11_amd64.deb) | [`.deb`](https://github.com/Spillebulle/Brokey/releases/download/v0.1.11/brokey_0.1.11_arm64.deb) |
-| Fedora, openSUSE | [`.rpm`](https://github.com/Spillebulle/Brokey/releases/download/v0.1.11/brokey-0.1.11-1.x86_64.rpm) | [`.rpm`](https://github.com/Spillebulle/Brokey/releases/download/v0.1.11/brokey-0.1.11-1.aarch64.rpm) |
-| Arch, CachyOS | [`.pkg.tar.zst`](https://github.com/Spillebulle/Brokey/releases/download/v0.1.11/brokey-bin-0.1.11-1-x86_64.pkg.tar.zst) | |
-| Any other Linux | [AppImage](https://github.com/Spillebulle/Brokey/releases/download/v0.1.11/Brokey-0.1.11-x86_64.AppImage) | [AppImage](https://github.com/Spillebulle/Brokey/releases/download/v0.1.11/Brokey-0.1.11-aarch64.AppImage) |
+| Windows 11, Windows 10 | [Installer](https://github.com/Spillebulle/Brokey/releases/download/v0.1.12/brokey-setup-0.1.12-x64.exe) | [Installer](https://github.com/Spillebulle/Brokey/releases/download/v0.1.12/brokey-setup-0.1.12-arm64.exe) |
+| Debian, Ubuntu, Mint | [`.deb`](https://github.com/Spillebulle/Brokey/releases/download/v0.1.12/brokey_0.1.12_amd64.deb) | [`.deb`](https://github.com/Spillebulle/Brokey/releases/download/v0.1.12/brokey_0.1.12_arm64.deb) |
+| Fedora, openSUSE | [`.rpm`](https://github.com/Spillebulle/Brokey/releases/download/v0.1.12/brokey-0.1.12-1.x86_64.rpm) | [`.rpm`](https://github.com/Spillebulle/Brokey/releases/download/v0.1.12/brokey-0.1.12-1.aarch64.rpm) |
+| Arch, CachyOS | [`.pkg.tar.zst`](https://github.com/Spillebulle/Brokey/releases/download/v0.1.12/brokey-bin-0.1.12-1-x86_64.pkg.tar.zst) | |
+| Any other Linux | [AppImage](https://github.com/Spillebulle/Brokey/releases/download/v0.1.12/Brokey-0.1.12-x86_64.AppImage) | [AppImage](https://github.com/Spillebulle/Brokey/releases/download/v0.1.12/Brokey-0.1.12-aarch64.AppImage) |
 
 ## Install
 
 | System | After downloading |
 |---|---|
-| Ubuntu, Debian, Mint | `sudo apt install ./brokey_0.1.11_amd64.deb` |
-| Fedora, openSUSE | `sudo dnf install ./brokey-0.1.11-1.x86_64.rpm` |
-| Arch, CachyOS | `sudo pacman -U ./brokey-bin-0.1.11-1-x86_64.pkg.tar.zst` |
-| Any other Linux | `chmod +x Brokey-0.1.11-x86_64.AppImage`, then open it |
+| Ubuntu, Debian, Mint | `sudo apt install ./brokey_0.1.12_amd64.deb` |
+| Fedora, openSUSE | `sudo dnf install ./brokey-0.1.12-1.x86_64.rpm` |
+| Arch, CachyOS | `sudo pacman -U ./brokey-bin-0.1.12-1-x86_64.pkg.tar.zst` |
+| Any other Linux | `chmod +x Brokey-0.1.12-x86_64.AppImage`, then open it |
 | Windows | Open the installer |
 
 The packages keep Brokey up to date through your system's updates by adding the

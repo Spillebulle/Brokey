@@ -2,6 +2,17 @@
 
 Newest first. Each section is the release's notes, published verbatim.
 
+## 0.1.12
+
+- Brokey and its installer no longer need Microsoft's Visual C++ runtime, which a fresh Windows may not have. Before, they could not start there.
+- On Windows, Brokey now updates itself. When a newer version is out it shows the release's notes with Update now, Not now and Never ask again. Update now downloads it and compares it with the size and the SHA-256 GitHub reports, then Brokey closes, Windows asks for permission once, and the new version starts by itself. Cancel works until Brokey closes, and then nothing has been installed. This starts with the next update after this one: this version still has to be installed by hand.
+- Security: the installer now starts Windows Installer and Explorer by their full paths and takes its libraries only from the Windows folder. Before, a file with the right name lying beside a downloaded setup could be started in their place.
+- An update never closes Brokey in the middle of a change. It waits, and says what for.
+- If an update fails, the version you had is still there, and the window says what went wrong with Try again and the releases page. Before, a failed installation over an older version could leave the machine without Brokey.
+- The installer never restarts Windows by itself. If Windows wants a restart, it says so.
+- The installer's window follows the light or dark theme, shows its steps, and works with the keyboard.
+- Before Brokey asks GitHub about its own new versions for the first time, it says so and lets you decline. It shows this once, also if you already use Brokey, unless you had switched the check off. The setting is called Check for new versions of Brokey on start-up.
+
 ## 0.1.11
 
 - On Arch, a package built from the AUR no longer blocks a system update. When an update replaces a library such a package was built against, Brokey sees it before it starts, updates the system and builds the package again in the same change, and the confirm step says which package, why, and that it does not work until it is built. This covers every install and update that brings the system up to date, not only Update all.
