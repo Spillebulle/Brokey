@@ -122,6 +122,9 @@ pub struct Settings {
     /// being told to. Off means no request leaves the machine until the user
     /// presses the button.
     pub self_update_check: bool,
+    /// Whether the notice that says so has been answered. Until it has, no
+    /// such request leaves by itself.
+    pub self_update_told: bool,
     pub update_check_minutes: u32,
     /// Groups the user has split, as `source:id` of the edition that was
     /// wrong. The grouper consults it so a bad name match stays undone.
@@ -143,6 +146,7 @@ impl Default for Settings {
             flatpak_scope: FlatpakScope::System,
             check_updates_on_start: true,
             self_update_check: true,
+            self_update_told: false,
             update_check_minutes: 60,
             split: Vec::new(),
             unknown: Vec::new(),
@@ -183,6 +187,11 @@ impl Settings {
         let tmp = path.with_extension("conf.tmp");
         std::fs::write(&tmp, render(self))?;
         std::fs::rename(&tmp, path)
+    }
+
+    /// Whether Brokey may ask GitHub about itself without being told to.
+    pub fn may_check_itself(&self) -> bool {
+        self.self_update_check && self.self_update_told
     }
 
     /// Whether this source is one the user wants searched.
@@ -242,6 +251,9 @@ pub fn parse(text: &str) -> Settings {
             }
             "self_update_check" => {
                 settings.self_update_check = flag(value, settings.self_update_check)
+            }
+            "self_update_told" => {
+                settings.self_update_told = flag(value, settings.self_update_told)
             }
             "update_check_minutes" => {
                 if let Ok(m) = value.parse::<u32>() {
@@ -336,6 +348,10 @@ pub fn render(settings: &Settings) -> String {
         settings.self_update_check
     ));
     out.push_str(&format!(
+        "self_update_told = {}\n",
+        settings.self_update_told
+    ));
+    out.push_str(&format!(
         "update_check_minutes = {}\n",
         settings.update_check_minutes
     ));
@@ -382,6 +398,7 @@ mod tests {
             flatpak_scope: FlatpakScope::User,
             check_updates_on_start: false,
             self_update_check: false,
+            self_update_told: true,
             update_check_minutes: 240,
             split: vec![
                 "pacman:steam".into(),

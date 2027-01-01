@@ -37,25 +37,6 @@ export function off(when: boolean, reason: string): { disabled: true; disabledRe
   return when ? { disabled: true, disabledReason: reason } : {};
 }
 
-/** Whether `latest` is newer than `current`: numeric fields compare as numbers, the rest as text. */
-export function isNewer(latest: string, current: string): boolean {
-  const split = (v: string) => v.trim().replace(/^v/i, "").split(/[.\-+_]/);
-  const a = split(latest);
-  const b = split(current);
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    const x = a[i] ?? "0";
-    const y = b[i] ?? "0";
-    const nx = Number(x);
-    const ny = Number(y);
-    if (Number.isFinite(nx) && Number.isFinite(ny)) {
-      if (nx !== ny) return nx > ny;
-    } else if (x !== y) {
-      return x.localeCompare(y) > 0;
-    }
-  }
-  return false;
-}
-
 /** Calls back each time a plan reaches "done". Returns the unsubscribe. */
 export function onPlanDone(callback: () => void): () => void {
   return useActivity.subscribe((state, previous) => {

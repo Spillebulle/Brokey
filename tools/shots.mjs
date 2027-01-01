@@ -44,29 +44,37 @@ const VIEWPORT = { width: 1500, height: 900 };
  * for "steam" and search.png one for "gimp", as the README's captions say.
  */
 export const SHOTS = [
-  { name: "window", query: "?view=search&q=steam&fast&selfupdate=none" },
+  { name: "window", query: "?view=search&q=steam&fast" },
   // The list pages are the width of the window, so a module crop at 760 cut
   // their rows in half; they are taken whole, like the window itself.
-  { name: "search", query: "?view=search&q=gimp&fast&selfupdate=none" },
+  { name: "search", query: "?view=search&q=gimp&fast" },
   // The detail page finds its application in the search store, which the
   // seeded query fills; without q= it reports the application as gone.
-  { name: "detail", query: "?view=app&app=com.valvesoftware.Steam&q=steam&fast&selfupdate=none" },
-  { name: "installed", query: "?view=installed&fast&selfupdate=none" },
-  // The self-update notice for a copy installed from the release's pacman package: its Update button must be there.
-  { name: "selfupdate-asset", query: "?view=installed&fast&selfupdate=asset" },
+  { name: "detail", query: "?view=app&app=com.valvesoftware.Steam&q=steam&fast" },
+  { name: "installed", query: "?view=installed&fast" },
+  // How Brokey updates itself (STYLE-GUIDE §18.5): the notice before the first
+  // check, the offer for a copy the Windows package installed and for one
+  // whose package file is replaced, and every screen of the Windows update.
+  { name: "selfupdate-told", query: "?view=installed&fast&platform=windows&told=0", clip: { selector: ".bk-dialog" } },
+  { name: "selfupdate-asset", query: "?view=installed&fast&selfupdate=asset", clip: { selector: ".bk-dialog" } },
+  ...["offer", "contacting", "downloading", "unknown", "checking", "stopping", "done", "cancelled", "stopped", "failed"].map((screen) => ({
+    name: `selfupdate-${screen}`,
+    query: `?view=installed&fast&platform=windows&selfupdate=setup&screen=${screen}`,
+    clip: { selector: ".bk-dialog" },
+  })),
   // A Flatpak set up and an application installed from it, finished: the named toast with Open, and the launcher notice that stays.
-  { name: "installed-toast", query: "?view=installed&fast&selfupdate=none&run=setup:flatpak,install:flatpak:flathub/app/org.gimp.GIMP/x86_64/stable" },
+  { name: "installed-toast", query: "?view=installed&fast&run=setup:flatpak,install:flatpak:flathub/app/org.gimp.GIMP/x86_64/stable" },
   { name: "updates", query: "?view=updates&fast" },
-  { name: "drivers", query: "?view=drivers&fast&selfupdate=none" },
-  { name: "settings", query: "?view=settings&fast&selfupdate=none" },
+  { name: "drivers", query: "?view=drivers&fast" },
+  { name: "settings", query: "?view=settings&fast" },
   {
     name: "activity",
-    query: "?view=installed&fast&selfupdate=none&run=install:pacman:gimp,install:aur:spotify&hold&log",
+    query: "?view=installed&fast&run=install:pacman:gimp,install:aur:spotify&hold&log",
     clip: { selector: ".bk-activity" },
   },
   {
     name: "confirm",
-    query: "?view=installed&fast&selfupdate=none&confirm=install:pacman:gimp,install:aur:spotify",
+    query: "?view=installed&fast&confirm=install:pacman:gimp,install:aur:spotify",
     clip: { selector: ".bk-dialog" },
   },
   // Installing from a source whose tool is missing: the Flatpak edition is
@@ -74,7 +82,7 @@ export const SHOTS = [
   // says so. For the docs, not the README.
   {
     name: "confirm-setup",
-    query: "?view=search&q=gimp&fast&selfupdate=none",
+    query: "?view=search&q=gimp&fast",
     act: `(async () => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       for (let i = 0; i < 40 && !document.querySelector(".bk-row--app button[aria-haspopup]"); i += 1) await wait(100);

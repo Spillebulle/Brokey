@@ -934,9 +934,49 @@ fn each_installation_gets_the_rule_the_style_guide_settles() {
     );
     assert!(!r.sentence().contains(".tar.gz"));
 
-    // The Windows installer's copy is told which setup program to run, for
-    // its own architecture, and never offered a plan: the helper has no
-    // entry that runs a downloaded installer.
+    // The Windows installer's copy runs the setup program of its own
+    // architecture, held to GitHub's length and SHA-256, and is never given
+    // a plan: what it replaces is the program that would run the plan.
+    let sha256 = "ab".repeat(32);
+    let described: Vec<Asset> = assets
+        .iter()
+        .cloned()
+        .map(|a| Asset {
+            digest: Some(format!("sha256:{}", sha256.to_uppercase())),
+            ..a
+        })
+        .collect();
+    for (arch, file) in [
+        (x86, "brokey-setup-0.2.0-x64.exe"),
+        ("aarch64", "brokey-setup-0.2.0-arm64.exe"),
+    ] {
+        let r = remedy(&Installation::Msi, &latest, arch, &described);
+        let Remedy::RunSetup {
+            asset,
+            url,
+            size,
+            sha256: sum,
+            sentence,
+        } = &r
+        else {
+            panic!("{r:?}");
+        };
+        assert_eq!(asset, file);
+        assert!(url.starts_with("https://") && url.ends_with(file), "{url}");
+        assert!(*size > 0);
+        assert_eq!(*sum, sha256);
+        assert!(sentence.contains(file), "{sentence}");
+        assert!(!r.is_actionable());
+        assert_eq!(
+            brokey_core::selfupdate::plan(&r, Path::new("/tmp"))
+                .unwrap_err()
+                .message,
+            *sentence
+        );
+    }
+
+    // Without a figure to hold the download to, nothing is run: the user is
+    // told which file to take.
     let r = remedy(&Installation::Msi, &latest, x86, &assets);
     assert_eq!(
         r,

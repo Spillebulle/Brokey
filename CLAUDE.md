@@ -160,7 +160,12 @@ crates/brokey-core/src/
     switch.rs       Op::Startup planning, the brokey:startup step, its checks
                     and writers
   updates.rs        merged update list
-  selfupdate/       install detection (Muster's install.rs shape), release check, remedy
+  selfupdate/       install detection (Muster's install.rs shape), release check,
+                    remedy; and the Windows update: flow.rs (the dialog's
+                    screens, a model with nothing else in it), fetch.rs (the
+                    download and its comparison), stored.rs (the file kept and
+                    started; Windows only), handover.rs (the switch setup is
+                    started with)
   system/           mod.rs, linux.rs, windows.rs: which OS this is, which tools exist, paths
   vercmp.rs         pacman version comparison, tested against `vercmp`
   http.rs           one reqwest client with a user agent and a disk cache for icons
@@ -174,11 +179,17 @@ crates/brokey/src/
                     docs/brokey-handoff.md that Heft depends on
   state.rs          the store and the settings the commands share
   settings.rs       key = value preferences
+  commands/updater.rs
+                    one update of Brokey by itself on Windows: the download,
+                    the countdown, starting setup and closing
   setup/            the Windows setup executable, and the one sanctioned
                     exception to the first invariant: mod.rs (lifting the MSI
-                    out, staging it, elevating msiexec), payload.rs (the
-                    package carried on the end of the binary and its footer),
-                    window.rs (the hand-written Win32 and GDI window it draws)
+                    out, staging it, elevating msiexec, starting the new
+                    Brokey), steps.rs (what the window says at every step, and
+                    the wait for Brokey to be gone), open.rs (who still has
+                    Brokey open), payload.rs (the package carried on the end
+                    of the binary and its footer), window.rs (the hand-written
+                    Win32 and GDI window it draws)
 crates/brokey/icons/icon.ico
                     required by tauri-build for a Windows target, whatever
                     tauri.conf.json's bundle.icon lists
@@ -203,16 +214,23 @@ These were decided before the first line and are not re-litigated in a fix:
   else. Never an elevation call site, `pkexec` or `ShellExecuteEx`, outside
   `transaction/elevate/`. **There is one exception and it is the setup
   executable**, `crates/brokey/src/setup/mod.rs`'s `run_installer`, which
-  elevates `msiexec` on the MSI it has just lifted out of its own file. It
+  elevates `msiexec` on the MSI it has just lifted out of its own file, for a
+  first install and for an update alike. It
   cannot go through the helper: `brokey-helper.exe` is one of the files that
   MSI installs, so there is none on the machine yet. It is held narrow in code
   rather than in this sentence, in three places that each close what the last
-  one leaves open: `install` reads `current_exe()` **before the window opens**,
+  one leaves open: `run` reads `current_exe()` **before the window opens**,
   so the file cannot be swapped while somebody reads it; `run_installer` takes
   a `Staged`, whose fields only the `staging` module can fill and only out of
   bytes `payload::read` lifted from that image; and `still_the_package`
   compares the staged file byte for byte immediately before the prompt, so a
-  file that changed after it was written is refused and nothing is elevated.
+  file that changed after it was written is refused and nothing is elevated;
+  the comparison is made through a handle that is kept until msiexec has
+  ended, so it cannot be swapped while the prompt stands either.
+  msiexec is named by its full path in System32, never by its bare name, which
+  Windows would look for in the folder setup was downloaded to first. It
+  writes no log (`/l*v`) on purpose: an elevated process would be
+  writing into a folder the user's own programs can put links in.
   The window it draws is never elevated itself, and neither is the Brokey the
   install leaves behind, with the one qualification
   `packaging/windows/brokey.wxs` records: an install started from a console
@@ -271,11 +289,35 @@ These were decided before the first line and are not re-litigated in a fix:
   the page sends. On Windows it is `explorer.exe /select,<path>` at the user's
   level, never `ShellExecuteW` and never `runas`; on Linux `gio open` on the
   folder, as the user.
+  **The third is starting Brokey's own setup program to update Brokey**
+  (`selfupdate::stored::Stored::start`, Windows only). It cannot be a plan:
+  the Runner lives in the window that has to close for the update to go in.
+  It is held narrow in code. `fetch::fetch` is the only maker of a `Checked`,
+  out of bytes that came over HTTPS from the address GitHub's API gave and
+  have the length and the SHA-256 GitHub reports; `stored::store` takes a
+  `Checked` and nothing else, writes it under a name nobody can guess, and
+  holds the file open against writing and deleting from before it is compared
+  again until the setup window is there; and it is started as the user, never
+  with `runas`, in System32 as its working folder. What asks for Administrator is setup, for the MSI inside its
+  own file, as for a first install. Brokey starts it only as it closes, from
+  the countdown or the button, so Cancel means that nothing is installed; it
+  never closes while a change is running (`AppState::begin_closing`); and it
+  stays open when setup does not start. The switch is `--install-update`, with
+  the process id to wait for and the program to start afterwards. An older
+  Brokey starts a newer setup, so that switch is never renamed, and names it
+  does not know are skipped. Setup starts the new Brokey through
+  `explorer.exe`, so at the user's level. None of this is a signature, and
+  nothing in the interface may say verified, signed or secure.
 - **Grouping is a pure function** of `Vec<Package>` (`group.rs`). Adding a
   heuristic means adding a fixture where it fires and one where it must not.
 - **No partial upgrade on Arch presented as safe.** See `docs/architecture.md`.
 - **Progress is honest.** `Event::Progress` carries `Option<f32>`; `None` draws
-  an empty rail and a sentence. Never fake a percentage.
+  an empty rail and a sentence. Never fake a percentage. The bar of Brokey's
+  own update has marks (STYLE-GUIDE §18.5: 5, 85 and 88 per cent in the
+  dialog, 10, 25 and 95 in the setup window), and they are not one: **a mark
+  stands for the steps that are finished**, no figure is written beside it,
+  and the bar is empty where nothing is known, above all while msiexec runs
+  (`flow::Stage::progress`, `setup::steps::Step::progress`).
 - **Every source reports availability with a reason.** The page draws it
   disabled with that reason in the tooltip. A source is never silently skipped.
 - **Copy rules apply to strings in Rust and TypeScript alike:** British
@@ -316,6 +358,22 @@ These were decided before the first line and are not re-litigated in a fix:
   registration needs Administrator can be Windows' own, so anything a user can
   register (`HKCU`, the user's folders, Store tasks, user tasks) is never
   hidden or locked as Windows'. Spec: "Yours or the system's own".
+
+## Brokey's own updates
+
+- **The screens and their words are STYLE-GUIDE §18.5's**, the same in every
+  app of the house. Change them there first. Brokey's own additions: Cancel in
+  the setup window while it waits (it means nothing was installed), the
+  SHA-256, and Update now for a package file or an AppImage, which is a plan.
+- **No request before the notice is answered** (`self_update_told`), and the
+  notice is not shown to somebody who had switched the check off. "Never ask
+  again" writes `self_update_check`; there is no second switch.
+- **The `rehearsal` cargo feature** lets a test build take its releases from
+  the address in `BROKEY_REHEARSAL_RELEASES`, over http. Never in a release:
+  `crates/brokey/tests/release.rs` refuses it in everything that builds one.
+- **A failed update has to leave the old version.** That is
+  `MajorUpgrade Schedule="afterInstallInitialize"` in `brokey.wxs`, which
+  `packaging/check.sh` holds in place.
 
 ## Things that look like shortcuts and are not
 

@@ -36,8 +36,18 @@
 
     <SummaryInformation Description="Brokey, one search and one install flow across every source this machine has" />
 
-    <!-- Refuse to install over a newer build rather than quietly downgrading. -->
-    <MajorUpgrade AllowSameVersionUpgrades="yes"
+    <!--
+      Refuse to install over a newer build rather than quietly downgrading.
+
+      The Schedule is what an update that fails leaves behind. WiX's own
+      default removes the old Brokey before the new one's transaction begins,
+      so a new one that then fails leaves the machine with neither. Inside the
+      transaction the removal is rolled back with the rest, and the version
+      that was there is there again. setup/steps.rs tells the user so, after
+      looking. packaging/check.sh holds this line in place.
+    -->
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of Brokey is already installed. Uninstall it first if you meant to go back." />
 
     <MediaTemplate EmbedCab="yes" />

@@ -9,6 +9,7 @@ import { Toasts } from "./components/Toast";
 import { toast } from "./components/toastStore";
 import { AppDetailPage, DriversPage, FeaturesPage, InstalledPage, SearchPage, SettingsPage, StartupDetailPage, StartupPage, UpdatesPage } from "./pages";
 import { useShortcuts } from "./shell/keys";
+import { SelfUpdateDialog, SelfUpdateTold } from "./shell/SelfUpdateDialog";
 import { Shell } from "./shell/Shell";
 import { startShowing } from "./shell/show";
 import { useShell } from "./shell/store";
@@ -134,7 +135,7 @@ export default function App() {
   const loadSources = useShell((s) => s.loadSources);
   const theme = useShell((s) => s.settings?.theme);
   const checkOnStart = useShell((s) => s.settings?.check_updates_on_start);
-  const selfCheck = useShell((s) => s.settings?.self_update_check);
+  const selfCheck = useShell((s) => s.settings?.self_update_check === true && s.settings.self_update_told);
   const checkMinutes = useShell((s) => s.settings?.update_check_minutes);
   const checkSelfUpdate = useShell((s) => s.checkSelfUpdate);
   const checked = useRef(false);
@@ -159,11 +160,11 @@ export default function App() {
     void checkUpdatesOnStart();
   }, [checkOnStart]);
 
-  // The release check, once, unless Settings turned it off.
+  // The release check, once, when its notice has been answered and Settings has it on.
   useEffect(() => {
-    if (selfCheck !== true || selfChecked.current) return;
+    if (!selfCheck || selfChecked.current) return;
     selfChecked.current = true;
-    void checkSelfUpdate(false);
+    void checkSelfUpdate();
   }, [selfCheck, checkSelfUpdate]);
 
   // The Updates count stays true: after a plan ends well, and on the timer.
@@ -196,6 +197,8 @@ export default function App() {
         <ActivityPanel />
       </div>
       <FlowDialog />
+      <SelfUpdateTold />
+      <SelfUpdateDialog />
     </>
   );
 }

@@ -81,6 +81,7 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         "--install" => install(rest),
+        "--install-update" => install_update(args),
         "search" => search(rest),
         "sources" => sources(rest),
         "updates" => updates(rest),
@@ -116,6 +117,28 @@ fn install(args: &[String]) -> i32 {
         eprintln!(
             "--install belongs to the Windows setup executable, and this is the Linux build. \
              Install Brokey here from the AppImage or from the package your distribution has."
+        );
+        2
+    }
+}
+
+/// `--install-update`: the setup executable of a newer version, started by
+/// the Brokey it replaces. Not in [`USAGE`] either, for the same reason;
+/// `brokey_core::selfupdate::handover` has the format, which is for ever.
+fn install_update(args: &[String]) -> i32 {
+    let Some(handover) = brokey_core::selfupdate::handover::Handover::parse(args) else {
+        return usage_error("--install-update is read by the Windows setup executable.");
+    };
+    #[cfg(windows)]
+    {
+        crate::setup::update(handover)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = handover;
+        eprintln!(
+            "--install-update belongs to the Windows setup executable, and this is the Linux \
+             build. Brokey's own page under Updates says how this copy is updated."
         );
         2
     }

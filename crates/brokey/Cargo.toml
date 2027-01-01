@@ -36,6 +36,8 @@ path = "src/main.rs"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+# `brokey-core`'s feature of the same name, which says what it is for.
+rehearsal = ["brokey-core/rehearsal"]
 
 [build-dependencies]
 tauri-build = { version = "2.6", features = [] }
@@ -63,6 +65,8 @@ windows-sys = { workspace = true, features = [
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Security_Cryptography",
+  # Holding the package unchangeable while Windows asks for permission.
+  "Win32_Storage_FileSystem",
   # `console.rs` needs this one. It builds without it today only by accident:
   # `env_logger` pulls `anstyle-wincon`, which turns it on for the same
   # windows-sys 0.61, and Cargo unifies the features. Spelled out here so that
@@ -70,6 +74,10 @@ windows-sys = { workspace = true, features = [
   # an unresolved import and nothing to point at the cause.
   "Win32_System_Console",
   "Win32_System_LibraryLoader",
+  # Which theme Windows wears, for the setup window.
+  "Win32_System_Registry",
+  # Who still has brokey.exe open before it is replaced.
+  "Win32_System_RestartManager",
   "Win32_System_Threading",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",

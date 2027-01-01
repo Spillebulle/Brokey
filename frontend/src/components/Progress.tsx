@@ -5,6 +5,8 @@ type Known = {
   fraction: number;
   /** What is happening, at the left. */
   message?: string | null;
+  /** True for a bar whose own line says all there is to say: no percentage beside it. */
+  bare?: boolean;
   sliding?: undefined;
 };
 
@@ -12,6 +14,7 @@ type Unknown = {
   fraction: null;
   /** With no fraction the sentence is the whole report, so it is compulsory. */
   message: string;
+  bare?: boolean;
   /** The one permitted indeterminate animation, only where the total genuinely cannot be known. */
   sliding?: boolean;
 };
@@ -29,7 +32,7 @@ export function Progress(props: ProgressProps) {
   const sliding = !known && props.sliding === true;
   return (
     <div className="bk-prog-wrap" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined} aria-valuetext={props.message ?? undefined}>
-      {props.message || pct !== null ? (
+      {!props.bare && (props.message || pct !== null) ? (
         <div className="bk-prog-row">
           <span>{props.message ?? ""}</span>
           {pct !== null ? <Figure>{pct}%</Figure> : null}

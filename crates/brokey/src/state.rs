@@ -86,7 +86,20 @@ struct Inner {
     updates_refreshed: AtomicBool,
     self_update: Mutex<Option<(Instant, SelfUpdate)>>,
     self_update_checker: SelfUpdateChecker,
+    /// Set while Brokey is closing to be updated. Read and written under the
+    /// lock of `plans`, so a change can never start between the last look at
+    /// what is running and the close.
+    closing: AtomicBool,
 }
+
+/// Why an update waits while a change runs. `frontend/src/shell/SelfUpdateDialog.tsx`
+/// says the same beside the button it disables.
+pub const CHANGE_RUNNING: &str = "Brokey is making a change on this machine, and updating closes \
+                                  Brokey. The update can go on when the change has finished.";
+
+/// Why a change does not start once Brokey is closing.
+pub const CLOSING: &str = "Brokey is closing to be updated, so nothing new is started. Do this \
+                           again when the new version is open.";
 
 impl AppState {
     /// The state for the window: settings from the usual place.
@@ -134,6 +147,7 @@ impl AppState {
                 updates_refreshed: AtomicBool::new(false),
                 self_update: Mutex::new(None),
                 self_update_checker: checker,
+                closing: AtomicBool::new(false),
             }),
         }
     }
@@ -304,17 +318,61 @@ impl AppState {
         Ok(())
     }
 
+    /// Whether a change is running, or waiting for one that is.
+    pub fn change_running(&self) -> bool {
+        self.inner
+            .plans
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|p| p.state == PlanState::Running)
+    }
+
+    /// Close the door on new changes, for an update that is about to close
+    /// Brokey. `Err` is the sentence, when one is running.
+    pub fn begin_closing(&self) -> Result<(), String> {
+        let plans = self.inner.plans.lock().unwrap_or_else(|e| e.into_inner());
+        if plans.iter().any(|p| p.state == PlanState::Running) {
+            return Err(CHANGE_RUNNING.to_string());
+        }
+        self.inner.closing.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Brokey stays open after all.
+    pub fn stay_open(&self) {
+        let _plans = self.inner.plans.lock().unwrap_or_else(|e| e.into_inner());
+        self.inner.closing.store(false, Ordering::SeqCst);
+    }
+
+    /// [`AppState::add_plan`], unless Brokey is closing to be updated.
+    pub fn admit_plan(&self, plan: Plan) -> Result<CancelToken, String> {
+        let plans = self.inner.plans.lock().unwrap_or_else(|e| e.into_inner());
+        if self.inner.closing.load(Ordering::SeqCst) {
+            return Err(CLOSING.to_string());
+        }
+        Ok(self.record(plans, plan))
+    }
+
     /// Record a plan as running and hand back its cancel flag. Finished
     /// plans beyond the last twenty are forgotten, oldest first; a running
     /// plan is never dropped from the list, however old.
     pub fn add_plan(&self, plan: Plan) -> CancelToken {
+        let plans = self.inner.plans.lock().unwrap_or_else(|e| e.into_inner());
+        self.record(plans, plan)
+    }
+
+    fn record(
+        &self,
+        mut plans: std::sync::MutexGuard<'_, Vec<PlanStatus>>,
+        plan: Plan,
+    ) -> CancelToken {
         let token = CancelToken::new();
         self.inner
             .cancels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(plan.id.clone(), token.clone());
-        let mut plans = self.inner.plans.lock().unwrap_or_else(|e| e.into_inner());
         plans.push(PlanStatus {
             plan,
             state: PlanState::Running,
@@ -583,6 +641,34 @@ mod tests {
             state.cancel_token("p0").is_none(),
             "a dropped plan's flag goes with it"
         );
+    }
+
+    /// Brokey is never closed in the middle of a change, and no change slips
+    /// in while it is closing.
+    #[test]
+    fn closing_waits_for_a_change_and_then_keeps_new_ones_out() {
+        let state = scratch_state("closing");
+        state.admit_plan(a_plan("p1")).expect("open for changes");
+        assert!(state.change_running());
+        assert_eq!(state.begin_closing(), Err(CHANGE_RUNNING.to_string()));
+        state
+            .admit_plan(a_plan("p2"))
+            .expect("a refused close changes nothing");
+        state.push_event("p1", finished("p1", true));
+        state.push_event("p2", finished("p2", false));
+        assert!(!state.change_running());
+
+        assert_eq!(state.begin_closing(), Ok(()));
+        assert_eq!(
+            state.admit_plan(a_plan("p3")).err(),
+            Some(CLOSING.to_string())
+        );
+        assert!(
+            state.plan_state("p3").is_none(),
+            "nothing was written down for it"
+        );
+        state.stay_open();
+        assert!(state.admit_plan(a_plan("p3")).is_ok());
     }
 
     #[test]

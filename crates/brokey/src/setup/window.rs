@@ -1,4 +1,6 @@
-//! The small window the setup executable draws while it installs Brokey.
+//! The small window the setup executable draws while it installs or updates
+//! Brokey. What it says and which buttons it has is `steps.rs`; this file
+//! draws that and nothing else.
 //!
 //! Declared `#[cfg(windows)]` in `mod.rs`, so nothing here is compiled
 //! anywhere else and no line of it needs its own attribute.
@@ -11,54 +13,69 @@
 //! tree pulled into Brokey for one window that appears once in a machine's
 //! life. `user32` and `gdi32` are already linked into every Windows binary.
 //!
-//! **What it draws.** A header strip with the title and a hairline under it,
-//! a sentence, one primary button, and, while Windows Installer is running,
-//! an empty progress track. The track is empty because msiexec run with `/qn`
-//! reports nothing this process can read: no percentage, no step, nothing but
-//! its exit code when it has finished. Drawing a bar that filled would be
-//! drawing a measurement nobody took. That is the same rule the application
-//! follows for `Event::Progress`, which is `Option<f32>` for this reason, and
-//! it is in `CLAUDE.md` as a standing invariant.
+//! **What it draws.** A header strip with the heading and a hairline under it,
+//! a sentence, a quieter one under that where one helps, a progress track
+//! while something is going on, and the buttons. The track is empty while
+//! Windows Installer runs because msiexec run with `/qn` reports nothing this
+//! process can read: no percentage, no step, nothing but its exit code when it
+//! has finished. Drawing a bar that filled would be drawing a measurement
+//! nobody took. That is the same rule the application follows for
+//! `Event::Progress`, which is `Option<f32>` for this reason, and it is in
+//! `CLAUDE.md` as a standing invariant.
 
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CALCRECT,
-    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject,
-    DrawTextW, EndPaint, FF_DONTCARE, FillRect, GetDC, GetDeviceCaps, GetStockObject,
-    GetTextExtentPoint32W, HDC, HFONT, InvalidateRect, LOGPIXELSX, NULL_PEN, OUT_TT_PRECIS,
-    PAINTSTRUCT, ReleaseDC, RoundRect, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    CreateCompatibleDC, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_TOP, DT_VCENTER,
+    DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, EndPaint, FF_DONTCARE, FillRect, FrameRgn,
+    GetDC, GetDeviceCaps, GetStockObject, GetTextExtentPoint32W, HDC, HFONT, InvalidateRect,
+    LOGPIXELSX, NULL_PEN, OUT_TT_PRECIS, PAINTSTRUCT, ReleaseDC, RoundRect, SRCCOPY, SelectObject,
+    SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_SYSTEM_AWARE, SetProcessDpiAwarenessContext,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN, VK_SPACE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_RETURN, VK_SHIFT,
+    VK_SPACE, VK_TAB,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRect, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW, GetSystemMetrics,
     GetWindowLongPtrW, GetWindowRect, IDC_ARROW, IDI_APPLICATION, LoadCursorW, LoadIconW, MSG,
     PostMessageW, PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_PAINT, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_SYSMENU,
 };
 
-use super::{Outcome, wide_null};
+use super::steps::{Act, Button, Purpose, Step};
+use super::wide_null;
+use crate::settings::{self, Settings, Theme};
 
-/// The window's own message, posted by the working thread when the install
-/// has finished and its outcome is waiting in [`State::result`].
+/// The window's own message, posted by the working thread when a step is
+/// waiting in [`Shared::inbox`].
 ///
 /// `WM_APP` and above are reserved for an application's own messages, so
 /// this cannot collide with anything Windows sends.
-const OUTCOME_READY: u32 = WM_APP + 1;
+const STEP_READY: u32 = WM_APP + 1;
+
+/// The pointer has left the window. windows-sys keeps it in
+/// `Win32::UI::Controls`, which is a whole feature for one number.
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// The palette, as the browser would compute it.
 ///
-/// These are the dark theme of `frontend/src/tokens.css`. The neutrals are its
+/// These are the two themes of `frontend/src/tokens.css`. The neutrals are its
 /// OKLCH values converted to sRGB by the arithmetic in `tools/make-art.py`.
 /// The accent is not derived at all: Brokey sets `--accent-fixed: #D42B48`,
 /// the one exception the style guide allows for a brand colour that must
@@ -72,34 +89,95 @@ const OUTCOME_READY: u32 = WM_APP + 1;
 /// `tokens.css` on the machine to read, no WebView to evaluate `oklch()`, and
 /// a GDI device context has no notion of a stylesheet. The alternative to
 /// literals is not a token lookup, it is an OKLCH-to-sRGB conversion written
-/// a third time, in Rust, for six colours that change about once a project.
+/// a third time, in Rust, for a few colours that change about once a project.
 /// The tokens each came from are named beside them so a change can be carried
 /// across by hand and seen to have been.
-mod ink {
-    use super::rgb;
-    use windows_sys::Win32::Foundation::COLORREF;
-
+#[derive(Clone, Copy)]
+struct Palette {
     /// `--chrome`, the header strip.
-    pub const CHROME: COLORREF = rgb(0x17, 0x18, 0x1A);
+    chrome: COLORREF,
     /// `--window`, the body behind everything below the hairline.
-    pub const WINDOW: COLORREF = rgb(0x11, 0x12, 0x14);
+    window: COLORREF,
     /// `--line`, the hairline, and `--rail`, the progress track. One value in
     /// `tokens.css` as well as here.
-    pub const LINE: COLORREF = rgb(0x26, 0x28, 0x2B);
-    /// `--text-strong`, the title.
-    pub const TEXT_STRONG: COLORREF = rgb(0xE6, 0xE7, 0xE9);
-    /// `--text`, the sentence.
-    pub const TEXT: COLORREF = rgb(0xC9, 0xCB, 0xCE);
-    /// `--accent`, the primary button's fill. `--accent-fixed` in
-    /// `tokens.css`, taken as it is written rather than derived from a hue.
-    pub const ACCENT: COLORREF = rgb(0xD4, 0x2B, 0x48);
-    /// `--accent-dim`, the same button while it is held down. This one is
-    /// still derived, from `--accent-h` at 18: `oklch(0.447 0.061 18)`.
-    pub const ACCENT_DIM: COLORREF = rgb(0x73, 0x46, 0x48);
-    /// `--accent-ink`, text on an accent fill. White rather than the house
-    /// near-black, because the near-black reads 3.78:1 on this red and white
-    /// reads 4.95:1. That is `--accent-ink-fixed` in `tokens.css`.
-    pub const ACCENT_INK: COLORREF = rgb(0xFF, 0xFF, 0xFF);
+    line: COLORREF,
+    /// `--text-strong`, the heading.
+    text_strong: COLORREF,
+    /// `--text`, the sentence, and the label of a button that is not filled.
+    text: COLORREF,
+    /// `--text-muted`, the quieter sentence.
+    muted: COLORREF,
+    /// `--control` and `--control-hover`, a button that is not the main one.
+    control: COLORREF,
+    control_hover: COLORREF,
+    /// `--accent-dim`, the main button while it is held down. Derived from
+    /// `--accent-h` at 18, where the accent itself is not.
+    accent_dim: COLORREF,
+}
+
+const DARK: Palette = Palette {
+    chrome: rgb(0x17, 0x18, 0x1A),
+    window: rgb(0x11, 0x12, 0x14),
+    line: rgb(0x26, 0x28, 0x2B),
+    text_strong: rgb(0xE6, 0xE7, 0xE9),
+    text: rgb(0xC9, 0xCB, 0xCE),
+    muted: rgb(0x9A, 0x9D, 0xA2),
+    control: rgb(0x1F, 0x20, 0x23),
+    control_hover: rgb(0x26, 0x28, 0x2B),
+    accent_dim: rgb(0x73, 0x46, 0x48),
+};
+
+const LIGHT: Palette = Palette {
+    chrome: rgb(0xF7, 0xF5, 0xF1),
+    window: rgb(0xEF, 0xEC, 0xE7),
+    line: rgb(0xDE, 0xDA, 0xD3),
+    text_strong: rgb(0x3A, 0x38, 0x36),
+    text: rgb(0x3A, 0x38, 0x36),
+    muted: rgb(0x6D, 0x6A, 0x66),
+    control: rgb(0xEA, 0xE7, 0xE1),
+    control_hover: rgb(0xE0, 0xDC, 0xD5),
+    accent_dim: rgb(0xD1, 0xB2, 0xB2),
+};
+
+/// `--accent`, the main button's fill and the filled part of the track:
+/// `--accent-fixed` in `tokens.css`, the same in both themes.
+const ACCENT: COLORREF = rgb(0xD4, 0x2B, 0x48);
+/// `--accent-ink`, text on an accent fill. White rather than the house
+/// near-black, because the near-black reads 3.78:1 on this red and white
+/// reads 4.95:1. That is `--accent-ink-fixed` in `tokens.css`.
+const ACCENT_INK: COLORREF = rgb(0xFF, 0xFF, 0xFF);
+
+/// Whether the window is drawn dark: what the user chose in Brokey, which an
+/// update finds in the settings file, and otherwise what Windows wears.
+fn is_dark() -> bool {
+    match Settings::load_from(&settings::path()).theme {
+        Theme::Dark => true,
+        Theme::Light => false,
+        Theme::System => !windows_is_light(),
+    }
+}
+
+/// `AppsUseLightTheme`, which Windows 10 and later keep per user. Dark, which
+/// is how this window always was, on a machine that does not say.
+fn windows_is_light() -> bool {
+    let key = wide_null(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let name = wide_null("AppsUseLightTheme");
+    let mut value = 0u32;
+    let mut bytes = std::mem::size_of::<u32>() as u32;
+    // SAFETY: both names are terminated and alive for the call, and the
+    // buffer is a live `u32` whose size is the one given.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut value as *mut u32).cast(),
+            &mut bytes,
+        )
+    };
+    read == 0 && value == 1
 }
 
 /// A `COLORREF` is `0x00BBGGRR`, which is the reverse of the order a hex
@@ -119,7 +197,7 @@ mod size {
     /// hold it, because the sentences are not all one length: the longest
     /// carries a path out of the user's own profile and an error string from
     /// Windows, and neither is known when the window is made.
-    pub const WIDTH: i32 = 460;
+    pub const WIDTH: i32 = 440;
     pub const HEIGHT: i32 = 230;
     /// `--s5`, the margin everything is set in from.
     pub const MARGIN: i32 = 24;
@@ -133,11 +211,13 @@ mod size {
     /// Where the sentence begins. How far it runs is measured rather than
     /// declared: see `fit_to`.
     pub const LINE_TOP: i32 = HEADER + 20;
-    /// `--s4`, the air between the sentence, the track and the button.
+    /// `--s4`, the air between the sentence, the track and the buttons.
     pub const GAP: i32 = 16;
+    /// `--s2`, between the sentence and the quieter one, and between buttons.
+    pub const SMALL_GAP: i32 = 8;
     /// The progress track: 3 px, per the style guide's §7.18.
     pub const TRACK: i32 = 3;
-    /// The button: 26 high, radius 5, 12 px of padding each side of its
+    /// A button: 26 high, radius 5, 12 px of padding each side of its
     /// label, and never narrower than this whatever the label is.
     pub const BUTTON_HEIGHT: i32 = 26;
     pub const BUTTON_RADIUS: i32 = 5;
@@ -145,48 +225,136 @@ mod size {
     pub const BUTTON_MIN: i32 = 88;
 }
 
-/// Where the install has got to, which is the whole of what the window draws.
-enum Stage {
-    /// Nothing has happened yet. The button starts it.
-    Ready,
-    /// Windows Installer is running. There is nothing to press and the window
-    /// will not close, because closing it would leave an elevated msiexec
-    /// running with nothing watching it.
-    Working,
-    /// It finished, one way or the other, and the sentence says which.
-    Done,
+/// What the work does: everything from the wait to the last step, said
+/// through the [`Reporter`]. Run again by Try again, which is why it is not
+/// used up by being called.
+pub type Work = Arc<dyn Fn(&Reporter) -> Step + Send + Sync>;
+
+/// Whether the work may still be given up. Cancel and the install both ask
+/// for the change out of `WAITING`, and only one of them can have it: an
+/// install cannot begin after Cancel was pressed, and Cancel does nothing
+/// after an install has begun.
+const WAITING: u8 = 0;
+const GIVEN_UP: u8 = 1;
+const GONE_AHEAD: u8 = 2;
+
+/// What the window and the working thread share.
+struct Shared {
+    /// The window, as a number, or 0 when there is none to tell.
+    window: AtomicUsize,
+    inbox: Mutex<VecDeque<Step>>,
+    permit: AtomicU8,
+}
+
+/// The working thread's end: it says how far it has got and asks whether it
+/// may go on.
+#[derive(Clone)]
+pub struct Reporter(Arc<Shared>);
+
+impl Reporter {
+    /// One nobody listens to: for a machine that would not draw the window,
+    /// and for tests.
+    pub fn to_nobody() -> Reporter {
+        Reporter(Arc::new(Shared {
+            window: AtomicUsize::new(0),
+            inbox: Mutex::new(VecDeque::new()),
+            permit: AtomicU8::new(WAITING),
+        }))
+    }
+
+    /// Puts a step on the window.
+    pub fn say(&self, step: Step) {
+        let window = self.window();
+        if window.is_null() {
+            return;
+        }
+        self.0
+            .inbox
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .push_back(step);
+        // SAFETY: posting is allowed from any thread, and the window is still
+        // there: it may not be closed while a step that holds work is up,
+        // which is from before this thread began until its last word.
+        unsafe { PostMessageW(window, STEP_READY, 0, 0) };
+    }
+
+    /// Whether Cancel was pressed while that was still possible.
+    pub fn given_up(&self) -> bool {
+        self.0.permit.load(Ordering::SeqCst) == GIVEN_UP
+    }
+
+    /// Asked once, right before anything is changed. `false` when Cancel came
+    /// first, and after `true` it cannot come any more.
+    pub fn go_ahead(&self) -> bool {
+        self.turn(GONE_AHEAD)
+    }
+
+    fn give_up(&self) -> bool {
+        self.turn(GIVEN_UP)
+    }
+
+    fn turn(&self, to: u8) -> bool {
+        self.0
+            .permit
+            .compare_exchange(WAITING, to, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// The window, for the question Windows asks on its behalf.
+    pub fn window(&self) -> HWND {
+        self.0.window.load(Ordering::SeqCst) as HWND
+    }
 }
 
 /// Everything the window proc needs, reached through `GWLP_USERDATA`.
 struct State {
-    title: String,
-    line: String,
-    stage: Stage,
-    /// The button's label, or `None` while there is no button to press.
-    button: Option<&'static str>,
-    /// Where the button was last painted, which is what a click is tested
+    purpose: Purpose,
+    heading: String,
+    step: Step,
+    /// Where the buttons were last painted, which is what a click is tested
     /// against. Empty until the first paint, so a click that somehow arrives
     /// before the window has drawn itself lands on nothing.
-    button_rect: RECT,
-    pressed: bool,
+    rects: Vec<RECT>,
+    pressed: Option<usize>,
+    hovered: Option<usize>,
+    /// The button Enter presses. The main one, or none: a stray Enter meant
+    /// for another program must not cancel an update.
+    focused: Option<usize>,
+    /// Whether the focus is drawn, which is from the first Tab on.
+    ring: bool,
+    /// The window was asked to close while it was waiting, so it goes as soon
+    /// as the work has let go.
+    closing: bool,
     /// Screen dots per `tokens.css` pixel.
     scale: f32,
-    /// The install itself, taken out and moved to a thread when the button is
-    /// pressed. `None` afterwards, which is what stops a second press
-    /// starting a second install.
-    work: Option<Box<dyn FnOnce() -> Outcome + Send>>,
-    /// Where the working thread leaves its answer before posting
-    /// [`OUTCOME_READY`].
-    result: Arc<Mutex<Option<Outcome>>>,
-    /// What [`show`] returns. Set when the outcome arrives, or when the
-    /// window is closed without installing anything.
-    outcome: Option<Outcome>,
+    palette: Palette,
+    /// `None` for a window that only reports.
+    work: Option<Work>,
+    reporter: Reporter,
 }
 
 impl State {
     /// A `tokens.css` pixel in screen pixels.
     fn px(&self, n: i32) -> i32 {
         scaled(n, self.scale)
+    }
+
+    /// The step's buttons, without Try again where there is nothing to try:
+    /// a window that only reports has no work.
+    fn buttons(&self) -> Vec<Button> {
+        let mut buttons = self.step.buttons();
+        buttons.retain(|b| b.act != Act::Again || self.work.is_some());
+        buttons
+    }
+
+    /// Puts a step up, with nothing held over from the buttons before it.
+    fn show(&mut self, step: Step) {
+        self.step = step;
+        self.rects.clear();
+        self.pressed = None;
+        self.hovered = None;
+        self.focused = self.buttons().iter().position(|b| b.primary);
     }
 }
 
@@ -199,8 +367,8 @@ fn scaled(n: i32, scale: f32) -> i32 {
     (n as f32 * scale).round() as i32
 }
 
-/// How tall the window's content wants to be for a sentence `text_height`
-/// screen pixels tall.
+/// How tall the window's content wants to be for sentences that are
+/// `text_height` screen pixels tall together.
 ///
 /// **This is the one statement of the layout below the header**, and it is
 /// one statement because it used to be two. [`fit_to`] works downward from
@@ -208,7 +376,7 @@ fn scaled(n: i32, scale: f32) -> i32 {
 /// [`draw`] works upward from the bottom of whatever height it got to place
 /// the same run of things, and the only thing keeping the two in step was a
 /// comment saying they had to be. The stack is the sentence's own top, the
-/// sentence, a gap, the track, a gap, the button and the margin.
+/// sentences, a gap, the track, a gap, the buttons and the margin.
 ///
 /// Pure, and tested without a window, a device context or a message loop.
 /// The track takes at least one pixel because [`draw`] always draws at least
@@ -222,22 +390,6 @@ fn content_height(scale: f32, text_height: i32) -> i32 {
         + scaled(size::BUTTON_HEIGHT, scale)
         + scaled(size::MARGIN, scale)
 }
-
-/// The sentence shown before anything has been done.
-const READY: &str = "Brokey will be installed for everyone on this machine. Windows asks for \
-                     permission once, and nothing is changed until you allow it.";
-
-/// The sentence shown beside the empty track.
-///
-/// It says what is happening and why the track is not filling, which is the
-/// style guide's answer for a total that genuinely cannot be known: an empty
-/// rail and a sentence, never an animation over an unknown.
-/// It also says the window will not close, because it will not: `closable`
-/// refuses while Windows Installer is running, and a window that ignored the
-/// X without saying why would be a window that looked broken.
-const WORKING: &str = "Installing Brokey. Windows Installer does not report how far it has got, \
-                       so this track stays empty until it is finished. This window will not \
-                       close while it is running.";
 
 /// What the window answers when it is closed before the install was started.
 const NOT_STARTED: &str =
@@ -258,30 +410,25 @@ const LOOP_FAILED: &str = "Brokey stopped drawing this window before Windows Ins
                            Add or remove programs, and run the setup executable again if \
                            Brokey is not listed there.";
 
-/// Draws the window, runs `work` behind it, and answers with what `work`
-/// came to.
+/// What the window says when the work panicked.
+const BROKE: &str = "Brokey stopped while it was installing, so it may not be installed. Look in \
+                     Add or remove programs, and run the setup executable again if Brokey is \
+                     not listed there.";
+
+/// Draws the window, runs `work` behind it, and answers the step it ended on.
+/// A first install waits for its button; an update begins at once.
 ///
 /// **If the window cannot be built, `work` still runs.** A machine that will
 /// not register a window class or create a window is a strange machine, but
 /// somebody on it is still trying to install Brokey, and refusing to install
 /// because the picture of the install would not paint is the wrong way round.
 /// In that case there is no button to press, so the install simply starts.
-pub fn show(title: &str, work: Box<dyn FnOnce() -> Outcome + Send>) -> Outcome {
-    let state = Box::new(State {
-        line: READY.to_string(),
-        stage: Stage::Ready,
-        button: Some("Install"),
-        work: Some(work),
-        outcome: None,
-        ..blank(title)
-    });
-    match open(title, state) {
-        Ok(outcome) => outcome,
-        Err(mut state) => {
-            let work = state.work.take().expect("the work has not been started");
-            work()
-        }
-    }
+pub fn show(purpose: Purpose, version: &str, work: Work) -> Step {
+    let state = State {
+        work: Some(Arc::clone(&work)),
+        ..blank(purpose, version, Step::Ready)
+    };
+    open(&purpose.caption(), state).unwrap_or_else(|| work(&Reporter::to_nobody()))
 }
 
 /// Draws the same window over an answer that is already known, with a Close
@@ -291,77 +438,67 @@ pub fn show(title: &str, work: Box<dyn FnOnce() -> Outcome + Send>) -> Outcome {
 /// Install button that answered "there is nothing to install" would be
 /// offering something the file never had. So the answer is on the window from
 /// the moment it opens.
-pub fn report(title: &str, outcome: Outcome) -> Outcome {
-    let state = Box::new(State {
-        line: outcome.sentence.clone(),
-        stage: Stage::Done,
-        button: Some("Close"),
-        work: None,
-        outcome: Some(outcome),
-        ..blank(title)
-    });
-    match open(title, state) {
-        Ok(outcome) => outcome,
-        // No window to read it in, so the sentence goes back to the caller,
-        // which prints it.
-        Err(mut state) => state
-            .outcome
-            .take()
-            .expect("the answer was put here before the window was asked for"),
-    }
+pub fn report(purpose: Purpose, version: &str, answer: Step) -> Step {
+    let state = blank(purpose, version, answer.clone());
+    // With no window to read it in, the sentence goes back to the caller all
+    // the same, which prints it.
+    open(&purpose.caption(), state).unwrap_or(answer)
 }
 
 /// The fields every state starts with, whichever way the window was opened.
-fn blank(title: &str) -> State {
-    State {
-        title: title.to_string(),
-        line: String::new(),
-        stage: Stage::Ready,
-        button: None,
-        button_rect: RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        },
-        pressed: false,
+fn blank(purpose: Purpose, version: &str, step: Step) -> State {
+    let mut state = State {
+        purpose,
+        heading: purpose.heading(version),
+        step: Step::Ready,
+        rects: Vec::new(),
+        pressed: None,
+        hovered: None,
+        focused: None,
+        ring: false,
+        closing: false,
         scale: screen_scale(),
+        palette: if is_dark() { DARK } else { LIGHT },
         work: None,
-        result: Arc::new(Mutex::new(None)),
-        outcome: None,
-    }
+        reporter: Reporter::to_nobody(),
+    };
+    state.show(step);
+    state
 }
 
 /// Opens the window and runs it until it is closed.
 ///
-/// `Err` is the state handed back untouched, for a machine that would not
-/// register a window class or would not create a window. The caller decides
-/// what to do without one, and for an install the answer is to install
-/// anyway: refusing because the picture of the install would not paint is
-/// the wrong way round.
-fn open(title: &str, mut state: Box<State>) -> Result<Outcome, Box<State>> {
-    if register_class().is_none() {
-        return Err(state);
-    }
+/// `None` for a machine that would not register a window class or would not
+/// create a window. The caller decides what to do without one.
+fn open(caption: &str, mut state: State) -> Option<Step> {
+    register_class()?;
     let scale = state.scale;
-    let pointer: *mut State = &mut *state;
-    let Some(hwnd) = create_window(title, pointer, scale) else {
-        return Err(state);
-    };
+    let dark = state.palette.window == DARK.window;
+    let at_once = state.purpose == Purpose::Update && state.work.is_some();
+    let reporter = state.reporter.clone();
+    let pointer: *mut State = &mut state;
+    let hwnd = create_window(caption, pointer, scale, dark)?;
+    reporter.0.window.store(hwnd as usize, Ordering::SeqCst);
+    if at_once {
+        // SAFETY: this thread's own window; `start` spawns a thread and sends
+        // nothing.
+        unsafe { with_state(hwnd, start) };
+    }
     // The first sentence may already be the longest one this window will ever
     // show: `report` opens straight onto an answer.
     fit_to(hwnd);
     show_window(hwnd);
 
     let finished_cleanly = pump(hwnd);
+    reporter.0.window.store(0, Ordering::SeqCst);
 
     // The window proc holds the state for as long as the window lives, and
-    // `pump` does not return until it has been destroyed, so taking the
-    // answer back here cannot race with anything.
-    Ok(match (state.outcome.take(), finished_cleanly) {
-        (Some(outcome), _) => outcome,
-        (None, true) => Outcome::failed(NOT_STARTED.to_string()),
-        (None, false) => Outcome::failed(LOOP_FAILED.to_string()),
+    // `pump` does not return until it has been destroyed, so reading the
+    // step back here cannot race with anything.
+    Some(match (&state.step, finished_cleanly) {
+        (Step::Ready, true) => Step::Failed(NOT_STARTED.to_string()),
+        (step, true) => step.clone(),
+        (_, false) => Step::Failed(LOOP_FAILED.to_string()),
     })
 }
 
@@ -375,12 +512,19 @@ fn register_class() -> Option<u16> {
     // SAFETY: `GetModuleHandleW(null)` is the documented way to ask for this
     // process's own module and cannot fail for it.
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
-    // SAFETY: both loads take a built-in identifier, which is what the null
-    // instance handle selects; a failure comes back as a null handle, which
-    // `RegisterClassW` accepts as "no icon" and "no cursor".
+    // Brokey's own icon, which `tauri-build` puts into the executable under
+    // the number of the stock one; the stock one where it is not.
+    // SAFETY: the loads take an identifier rather than a pointer to a name; a
+    // failure comes back as a null handle, which `RegisterClassW` accepts as
+    // "no icon" and "no cursor".
     let (icon, cursor) = unsafe {
+        let own = LoadIconW(instance, IDI_APPLICATION);
         (
-            LoadIconW(std::ptr::null_mut(), IDI_APPLICATION),
+            if own.is_null() {
+                LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
+            } else {
+                own
+            },
             LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
         )
     };
@@ -414,10 +558,10 @@ fn register_class() -> Option<u16> {
 /// `&mut State` held across them would be aliased by the one the proc takes.
 /// The scale is passed by value for the same reason: nothing here reads
 /// through the pointer at all.
-fn create_window(title: &str, state: *mut State, scale: f32) -> Option<HWND> {
+fn create_window(caption: &str, state: *mut State, scale: f32, dark: bool) -> Option<HWND> {
     let px = |n: i32| scaled(n, scale);
     let name = wide_null(CLASS);
-    let caption = wide_null(title);
+    let caption = wide_null(caption);
 
     // The client area is the size that matters; this asks Windows how much
     // border and title bar to add so the drawing area is exactly the size the
@@ -473,7 +617,7 @@ fn create_window(title: &str, state: *mut State, scale: f32) -> Option<HWND> {
     // A light title bar over a dark window looks like two windows. This is
     // Windows 10 1809 and later; on anything older the call fails and the
     // title bar stays light, which is a blemish and not a failure.
-    let dark: i32 = 1;
+    let dark = i32::from(dark);
     // SAFETY: the attribute takes a `BOOL`, and `dark` is a live `i32` of
     // exactly the size passed. An unsupported attribute answers a failed
     // `HRESULT`, which is ignored here on purpose.
@@ -521,40 +665,24 @@ fn show_window(hwnd: HWND) {
 /// messages into the window proc.
 fn fit_to(hwnd: HWND) {
     // SAFETY: the state pointer is published or it is not; `with_state` says
-    // which, and the closure only copies two fields out before returning.
-    let Some((line, scale)) = (unsafe { with_state(hwnd, |s| (s.line.clone(), s.scale)) }) else {
+    // which, and the closure only copies what it needs before returning.
+    let Some((line, note, scale)) =
+        (unsafe { with_state(hwnd, |s| (s.step.line(), s.step.note(), s.scale)) })
+    else {
         return;
     };
     let px = |n: i32| scaled(n, scale);
 
-    let mut needed = RECT {
-        left: 0,
-        top: 0,
-        right: px(size::WIDTH) - px(size::MARGIN) * 2,
-        bottom: 0,
-    };
-    // SAFETY: the window's own device context, released again below; the font
-    // is created, selected, put back and deleted here; `needed` and
-    // `measured` are both alive for the call, the count excludes the
-    // terminator `wide_null` appended, and `DT_CALCRECT` writes the height into
-    // `needed` rather than drawing anything.
+    // SAFETY: the window's own device context, released again below.
+    let dc = unsafe { GetDC(hwnd) };
+    if dc.is_null() {
+        return;
+    }
+    let body = font(px(size::BODY_TEXT), 400);
+    let room = px(size::WIDTH) - px(size::MARGIN) * 2;
+    let texts = texts_height(dc, body, &line, note, room, px(size::SMALL_GAP));
+    // SAFETY: the font was made above and is selected nowhere any more.
     unsafe {
-        let dc = GetDC(hwnd);
-        if dc.is_null() {
-            return;
-        }
-        let body = font(px(size::BODY_TEXT), 400);
-        let old = SelectObject(dc, body);
-        let mut measured = wide_null(&line);
-        let count = measured.len() as i32 - 1;
-        DrawTextW(
-            dc,
-            measured.as_mut_ptr(),
-            count,
-            &mut needed,
-            DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT,
-        );
-        SelectObject(dc, old);
         DeleteObject(body);
         ReleaseDC(hwnd, dc);
     }
@@ -562,7 +690,7 @@ fn fit_to(hwnd: HWND) {
     // `content_height` is the same statement `draw` lays out from, so the
     // two cannot drift. The minimum is the window's own and stays here:
     // the sentence simply gets more room than it asked for.
-    let wanted = content_height(scale, needed.bottom - needed.top).max(px(size::HEIGHT));
+    let wanted = content_height(scale, texts).max(px(size::HEIGHT));
 
     let mut frame = RECT {
         left: 0,
@@ -605,6 +733,33 @@ fn fit_to(hwnd: HWND) {
             SWP_NOZORDER | SWP_NOACTIVATE,
         )
     };
+}
+
+/// How tall the sentence is, with the quieter one under it, in a given width.
+fn texts_height(
+    hdc: HDC,
+    with: HFONT,
+    line: &str,
+    note: Option<&str>,
+    width: i32,
+    gap: i32,
+) -> i32 {
+    wrapped_height(hdc, with, line, width)
+        + note.map_or(0, |n| gap + wrapped_height(hdc, with, n, width))
+}
+
+/// How tall one sentence is, wrapped to a width.
+fn wrapped_height(hdc: HDC, with: HFONT, what: &str, width: i32) -> i32 {
+    let mut needed = RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: 0,
+    };
+    // `DT_CALCRECT` writes the height and draws nothing.
+    let format = DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT;
+    text(hdc, what, &mut needed, with, 0, format);
+    needed.bottom - needed.top
 }
 
 /// The message loop, until the window is destroyed.
@@ -712,13 +867,39 @@ unsafe extern "system" fn window_proc(
             unsafe { with_state(hwnd, |state| paint(hwnd, state)) };
             0
         }
-        WM_LBUTTONDOWN => {
+        WM_MOUSEMOVE => {
             // SAFETY: this window's own state; `redraw` queues an invalid
-            // region and sends nothing.
+            // region and sends nothing, and neither does asking to be told
+            // when the pointer leaves.
             unsafe {
                 with_state(hwnd, |state| {
-                    if state.button.is_some() && in_button(state, lparam) {
-                        state.pressed = true;
+                    let now = button_at(state, lparam);
+                    if state.hovered != now {
+                        state.hovered = now;
+                        watch_for_leaving(hwnd);
+                        redraw(hwnd);
+                    }
+                })
+            };
+            0
+        }
+        WM_MOUSELEAVE => {
+            // SAFETY: as above.
+            unsafe {
+                with_state(hwnd, |state| {
+                    if state.hovered.take().is_some() {
+                        redraw(hwnd);
+                    }
+                })
+            };
+            0
+        }
+        WM_LBUTTONDOWN => {
+            // SAFETY: as above.
+            unsafe {
+                with_state(hwnd, |state| {
+                    state.pressed = button_at(state, lparam);
+                    if state.pressed.is_some() {
                         redraw(hwnd);
                     }
                 })
@@ -726,19 +907,14 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_LBUTTONUP => {
-            // SAFETY: this window's own state; `act` starts a thread and
-            // queues a redraw, and the destroying is done outside.
+            // SAFETY: this window's own state; `act` starts a thread or a
+            // process and sends nothing, and the destroying is done outside.
             let destroy = unsafe {
                 with_state(hwnd, |state| {
-                    let was_pressed = state.pressed;
-                    state.pressed = false;
-                    if was_pressed && in_button(state, lparam) {
-                        act(hwnd, state)
-                    } else {
-                        if was_pressed {
-                            redraw(hwnd);
-                        }
-                        false
+                    let pressed = state.pressed.take();
+                    match pressed {
+                        Some(_) if pressed == button_at(state, lparam) => act(state, pressed),
+                        _ => false,
                     }
                 })
             }
@@ -751,9 +927,16 @@ unsafe extern "system" fn window_proc(
             // SAFETY: this window's own state, and the same rule as above.
             let destroy = unsafe {
                 with_state(hwnd, |state| match key {
-                    // There is one button, so it is always the default action.
-                    VK_RETURN | VK_SPACE => act(hwnd, state),
-                    VK_ESCAPE => closable(state),
+                    VK_RETURN | VK_SPACE => {
+                        let focused = state.focused;
+                        act(state, focused)
+                    }
+                    VK_ESCAPE => close(state),
+                    VK_TAB => {
+                        // The high bit says the key is down.
+                        move_focus(state, GetKeyState(VK_SHIFT as i32) < 0);
+                        false
+                    }
                     _ => false,
                 })
             }
@@ -764,15 +947,22 @@ unsafe extern "system" fn window_proc(
         WM_CLOSE => {
             // SAFETY: this window's own state, read and let go of at once.
             // A window with no state yet has nothing to protect, so it closes.
-            let destroy = unsafe { with_state(hwnd, closable) }.unwrap_or(true);
+            let destroy = unsafe { with_state(hwnd, close) }.unwrap_or(true);
             settle(hwnd, destroy);
             0
         }
-        OUTCOME_READY => {
-            // SAFETY: this window's own state; taking the answer out of the
+        STEP_READY => {
+            // SAFETY: this window's own state; taking the step out of the
             // mutex and rewording the window sends nothing.
-            unsafe { with_state(hwnd, finished) };
-            settle(hwnd, false);
+            let (destroy, asks) = unsafe { with_state(hwnd, next_step) }.unwrap_or_default();
+            if asks {
+                // Windows' question comes up in front of the window it is
+                // asked for, so that window is brought to the front first.
+                // SAFETY: this thread's own live window, and no reference to
+                // the state is alive.
+                unsafe { SetForegroundWindow(hwnd) };
+            }
+            settle(hwnd, destroy);
             0
         }
         WM_DESTROY => {
@@ -804,95 +994,133 @@ fn settle(hwnd: HWND, destroy: bool) {
     redraw(hwnd);
 }
 
-/// The outcome has arrived. Puts it on the window and turns the button into
-/// a Close.
-fn finished(state: &mut State) {
-    let answer = state
-        .result
+/// Takes the next step out of the inbox and puts it up. Answers whether the
+/// window should go, and whether Windows is about to ask its question.
+fn next_step(state: &mut State) -> (bool, bool) {
+    let next = state
+        .reporter
+        .0
+        .inbox
         .lock()
         .unwrap_or_else(|held| held.into_inner())
-        .take();
-    if let Some(outcome) = answer {
-        state.line = outcome.sentence.clone();
-        state.outcome = Some(outcome);
-    }
-    state.stage = Stage::Done;
-    state.button = Some("Close");
+        .pop_front();
+    let Some(step) = next else {
+        return (false, false);
+    };
+    state.show(step);
+    let over = !state.step.holds_work();
+    (
+        state.step == Step::Finished || (over && state.closing),
+        state.step == Step::AskingPermission,
+    )
 }
 
-/// The button, pressed. Answers whether the window should be destroyed, which
+/// A button, pressed. Answers whether the window should be destroyed, which
 /// the caller does once it has let go of the state.
-fn act(hwnd: HWND, state: &mut State) -> bool {
-    match state.stage {
-        Stage::Ready => {
-            start(hwnd, state);
+fn act(state: &mut State, which: Option<usize>) -> bool {
+    let Some(button) = which.and_then(|i| state.buttons().get(i).copied()) else {
+        return false;
+    };
+    match button.act {
+        Act::Install | Act::Again => {
+            start(state);
             false
         }
-        Stage::Working => false,
-        Stage::Done => true,
+        Act::Cancel => {
+            state.reporter.give_up();
+            false
+        }
+        Act::Releases => {
+            super::open_releases_page();
+            false
+        }
+        Act::Close => true,
     }
 }
 
-/// Whether the window may close.
+/// The window was asked to close: the X, Alt+F4 or Escape. Answers whether it
+/// may at once.
 ///
 /// It may not while Windows Installer is running. Refused rather than made to
 /// cancel: msiexec is elevated and this process is not, so there is nothing
 /// this window could do to stop it, and closing would only hide an install
-/// that carried on anyway. [`WORKING`] says so on the window, because a window
-/// that ignored the X without a word would read as broken.
-fn closable(state: &mut State) -> bool {
-    !matches!(state.stage, Stage::Working)
+/// that carried on anyway. While it is only waiting, closing gives the wait up,
+/// and the window goes once the work has answered.
+fn close(state: &mut State) -> bool {
+    if !state.step.holds_work() {
+        return true;
+    }
+    if state.step.can_cancel() && state.reporter.give_up() {
+        state.closing = true;
+    }
+    false
 }
 
-/// Starts the install on a thread of its own, so the window keeps painting
-/// and keeps answering Windows while msiexec runs. An install that ran on
-/// this thread would leave the window unredrawn and marked as not responding
-/// for the whole of it.
-fn start(hwnd: HWND, state: &mut State) {
-    let Some(work) = state.work.take() else {
+/// Tab and Shift+Tab, round the buttons there are.
+fn move_focus(state: &mut State, back: bool) {
+    let count = state.buttons().len();
+    if count == 0 {
         return;
-    };
-    state.stage = Stage::Working;
-    state.line = WORKING.to_string();
-    state.button = None;
-    state.pressed = false;
-    redraw(hwnd);
-
-    let result = Arc::clone(&state.result);
-    // An `HWND` is a pointer and so is not `Send`, but a window handle is
-    // valid process-wide and `PostMessageW` is documented to be callable from
-    // any thread. The number crosses; the pointer type does not.
-    let window = hwnd as usize;
-    std::thread::spawn(move || {
-        // A panic in the install would otherwise leave this window waiting
-        // for a message that never came, with no button and no way to close
-        // it. Caught here so it becomes a sentence instead.
-        let outcome =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
-                Outcome::failed(
-                    "Brokey stopped while it was installing, so it may not be installed. Look \
-                     in Add or remove programs, and run the setup executable again if Brokey \
-                     is not listed there."
-                        .to_string(),
-                )
-            });
-        *result.lock().unwrap_or_else(|held| held.into_inner()) = Some(outcome);
-        // SAFETY: the window is still alive. `WM_CLOSE` is refused for the
-        // whole of `Stage::Working`, which began before this thread was
-        // spawned and ends only when this message arrives, so nothing can
-        // have destroyed the window between the two.
-        unsafe { PostMessageW(window as HWND, OUTCOME_READY, 0, 0) };
+    }
+    state.ring = true;
+    state.focused = Some(match (state.focused, back) {
+        (None, false) => 0,
+        (None, true) => count - 1,
+        (Some(at), false) => (at + 1) % count,
+        (Some(at), true) => (at + count - 1) % count,
     });
 }
 
-/// Whether a click at `lparam`'s point is on the button.
-fn in_button(state: &State, lparam: LPARAM) -> bool {
-    // The low and high halves of `lParam` are the x and y of the click, in
+/// Starts the work on a thread of its own, so the window keeps painting and
+/// keeps answering Windows while msiexec runs. An install that ran on this
+/// thread would leave the window unredrawn and marked as not responding for
+/// the whole of it.
+fn start(state: &mut State) {
+    let Some(work) = state.work.clone() else {
+        return;
+    };
+    // A step that holds the window is up before the thread exists. An update
+    // begins while the Brokey that started it is closing; a first install has
+    // nothing to wait for as a rule, and says so if it has.
+    state.show(match state.purpose {
+        Purpose::Update => Step::WaitingForBrokey,
+        Purpose::Install => Step::Installing,
+    });
+    let reporter = state.reporter.clone();
+    reporter.0.permit.store(WAITING, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        // A panic in the work would otherwise leave this window waiting for a
+        // message that never came, with no button and no way to close it.
+        // Caught here so it becomes a sentence instead.
+        let last = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&reporter)))
+            .unwrap_or_else(|_| Step::Failed(BROKE.to_string()));
+        reporter.say(last);
+    });
+}
+
+/// Which button a point in `lparam` is on.
+fn button_at(state: &State, lparam: LPARAM) -> Option<usize> {
+    // The low and high halves of `lParam` are the x and y of the pointer, in
     // client coordinates, and both are signed: a drag can leave the window.
     let x = (lparam & 0xFFFF) as i16 as i32;
     let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-    let r = &state.button_rect;
-    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+    state
+        .rects
+        .iter()
+        .position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+}
+
+/// Asks for a `WM_MOUSELEAVE` when the pointer goes, without which a button
+/// the pointer left sideways stays lit.
+fn watch_for_leaving(hwnd: HWND) {
+    let mut track = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    // SAFETY: a fully initialised structure of the size it says it is.
+    unsafe { TrackMouseEvent(&mut track) };
 }
 
 fn redraw(hwnd: HWND) {
@@ -947,13 +1175,14 @@ fn paint(hwnd: HWND, state: &mut State) {
 
 /// The drawing itself, on whatever context it is given.
 fn draw(state: &mut State, hdc: HDC, width: i32, height: i32) {
+    let ink = state.palette;
     let margin = state.px(size::MARGIN);
     let header = state.px(size::HEADER);
     let hairline = state.px(1).max(1);
 
-    fill(hdc, 0, 0, width, header, ink::CHROME);
-    fill(hdc, 0, header, width, header + hairline, ink::LINE);
-    fill(hdc, 0, header + hairline, width, height, ink::WINDOW);
+    fill(hdc, 0, 0, width, header, ink.chrome);
+    fill(hdc, 0, header, width, header + hairline, ink.line);
+    fill(hdc, 0, header + hairline, width, height, ink.window);
 
     // SAFETY: a mode set on a live context, so text is drawn without a box of
     // background colour behind every glyph.
@@ -971,10 +1200,10 @@ fn draw(state: &mut State, hdc: HDC, width: i32, height: i32) {
     };
     text(
         hdc,
-        &state.title,
+        &state.heading,
         &mut title_box,
         title_font,
-        ink::TEXT_STRONG,
+        ink.text_strong,
         DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
     );
 
@@ -991,68 +1220,83 @@ fn draw(state: &mut State, hdc: HDC, width: i32, height: i32) {
     let track_top = line_bottom + gap;
     let button_top = track_top + track + gap;
 
+    let body_format = DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX;
+    let line = state.step.line();
     let mut line_box = RECT {
         left: margin,
         top: line_top,
         right: width - margin,
         bottom: line_bottom,
     };
-    text(
-        hdc,
-        &state.line,
-        &mut line_box,
-        body_font,
-        ink::TEXT,
-        DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX,
-    );
-
-    // The empty track. Drawn only while Windows Installer is running, and
-    // never with anything in it: nothing here has measured how far it has
-    // got, so there is nothing honest to fill it with.
-    if matches!(state.stage, Stage::Working) {
-        fill(
-            hdc,
-            margin,
-            track_top,
-            width - margin,
-            track_top + track,
-            ink::LINE,
-        );
+    text(hdc, &line, &mut line_box, body_font, ink.text, body_format);
+    if let Some(note) = state.step.note() {
+        let above = wrapped_height(hdc, body_font, &line, width - margin * 2);
+        let mut note_box = RECT {
+            left: margin,
+            top: line_top + above + state.px(size::SMALL_GAP),
+            right: width - margin,
+            bottom: line_bottom,
+        };
+        text(hdc, note, &mut note_box, body_font, ink.muted, body_format);
     }
 
-    state.button_rect = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    if let Some(label) = state.button {
-        let label_width = measure(hdc, button_font, label);
-        let button_width =
-            (label_width + state.px(size::BUTTON_PADDING) * 2).max(state.px(size::BUTTON_MIN));
-        let rect = RECT {
-            left: width - margin - button_width,
+    // The track, and as much of it filled as is known to be done. `None` is an
+    // empty one: nothing has measured how far it has got, so there is nothing
+    // honest to fill it with.
+    if state.step.has_bar() {
+        let right = width - margin;
+        let bottom = track_top + track;
+        fill(hdc, margin, track_top, right, bottom, ink.line);
+        if let Some(done) = state.step.progress(state.purpose) {
+            let filled = margin + ((right - margin) as f32 * done.clamp(0.0, 1.0)).round() as i32;
+            fill(hdc, margin, track_top, filled, bottom, ACCENT);
+        }
+    }
+
+    // The buttons, placed from the right: the last one carries the window.
+    let buttons = state.buttons();
+    let mut rects = Vec::with_capacity(buttons.len());
+    let mut right = width - margin;
+    for button in buttons.iter().rev() {
+        let button_width = (measure(hdc, button_font, button.label)
+            + state.px(size::BUTTON_PADDING) * 2)
+            .max(state.px(size::BUTTON_MIN));
+        rects.push(RECT {
+            left: right - button_width,
             top: button_top,
-            right: width - margin,
+            right,
             bottom: height - margin,
+        });
+        right -= button_width + state.px(size::SMALL_GAP);
+    }
+    rects.reverse();
+    for (i, (button, rect)) in buttons.iter().zip(&rects).enumerate() {
+        let held = state.pressed == Some(i);
+        let (fill_colour, label_colour) = match (button.primary, held) {
+            (true, true) => (ink.accent_dim, ACCENT_INK),
+            (true, false) => (ACCENT, ACCENT_INK),
+            (false, true) => (ink.line, ink.text),
+            (false, false) if state.hovered == Some(i) => (ink.control_hover, ink.text),
+            (false, false) => (ink.control, ink.text),
         };
-        let fill_colour = if state.pressed {
-            ink::ACCENT_DIM
-        } else {
-            ink::ACCENT
-        };
-        rounded(hdc, &rect, state.px(size::BUTTON_RADIUS), fill_colour);
-        let mut label_box = rect;
+        let radius = state.px(size::BUTTON_RADIUS);
+        rounded(hdc, rect, radius, fill_colour);
+        if state.ring && state.focused == Some(i) {
+            ring(hdc, rect, radius, hairline * 2, ink.text_strong);
+        } else if !button.primary {
+            ring(hdc, rect, radius, hairline, ink.line);
+        }
+        let mut label_box = *rect;
         text(
             hdc,
-            label,
+            button.label,
             &mut label_box,
             button_font,
-            ink::ACCENT_INK,
+            label_colour,
             DT_SINGLELINE | DT_VCENTER | windows_sys::Win32::Graphics::Gdi::DT_CENTER | DT_NOPREFIX,
         );
-        state.button_rect = rect;
     }
+    state.rects = rects;
 
     // SAFETY: the three fonts were created in this call and nothing holds
     // them once the drawing above has finished. A GDI object leaked here
@@ -1103,6 +1347,25 @@ fn rounded(hdc: HDC, rect: &RECT, radius: i32, colour: COLORREF) {
         SelectObject(hdc, old_pen);
         SelectObject(hdc, old_brush);
         DeleteObject(brush);
+    }
+}
+
+/// A line of a given thickness just inside a rounded rectangle's edge.
+fn ring(hdc: HDC, rect: &RECT, radius: i32, thickness: i32, colour: COLORREF) {
+    // SAFETY: the region and the brush are both made, used and deleted here.
+    unsafe {
+        let region = CreateRoundRectRgn(
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            radius * 2,
+            radius * 2,
+        );
+        let brush = CreateSolidBrush(colour);
+        FrameRgn(hdc, region, brush, thickness, thickness);
+        DeleteObject(brush);
+        DeleteObject(region);
     }
 }
 
@@ -1304,45 +1567,207 @@ mod tests {
     }
 
     /// The colours are `tokens.css`'s, converted once and written down. The
-    /// two that carry the brand are pinned here so a change made in one place
+    /// ones that carry the brand are pinned here so a change made in one place
     /// and not the other is a failing test rather than an installer that is
-    /// quietly a different purple from the application it installs.
+    /// quietly a different red from the application it installs.
     ///
     /// `tools/make-art.py` prints `accent #D42B48` on every run, which is
     /// where this value comes from.
     #[test]
     fn the_palette_is_the_one_the_page_uses() {
-        assert_eq!(ink::ACCENT, rgb(0xD4, 0x2B, 0x48), "--accent-fixed");
-        assert_eq!(ink::WINDOW, rgb(0x11, 0x12, 0x14), "--window");
+        assert_eq!(ACCENT, rgb(0xD4, 0x2B, 0x48), "--accent-fixed");
+        assert_eq!(DARK.window, rgb(0x11, 0x12, 0x14), "--window");
         // A COLORREF is `0x00BBGGRR`, so the blue of the accent ends up in
         // the top byte of the three. Written out because getting this the
         // wrong way round paints a window nobody would recognise.
-        assert_eq!(ink::ACCENT, 0x00482BD4);
+        assert_eq!(ACCENT, 0x00482BD4);
         // Text on an accent fill is white here, not the window's own ground:
         // `--accent-ink-fixed` overrides the house near-black because that
         // near-black reads 3.78:1 on this red and white reads 4.95:1.
-        assert_eq!(ink::ACCENT_INK, rgb(0xFF, 0xFF, 0xFF));
-        assert_ne!(ink::ACCENT_INK, ink::WINDOW);
+        assert_eq!(ACCENT_INK, rgb(0xFF, 0xFF, 0xFF));
     }
 
-    /// Progress is honest: there is no fraction anywhere in this file to
-    /// draw, and the sentence beside the empty track says why.
-    ///
-    /// It also says the window will not close while the install is running,
-    /// because it will not: a window that ignored the X in silence would read
-    /// as a window that had hung.
+    fn state(purpose: Purpose, step: Step) -> State {
+        blank(purpose, "0.2.0", step)
+    }
+
+    /// Cancel and the install both ask for the same change, so there is no
+    /// moment at which both get it.
     #[test]
-    fn the_track_has_nothing_to_fill_it_with() {
-        assert!(
-            WORKING.contains("does not report how far it has got"),
-            "the sentence says why the track is empty"
-        );
-        assert!(
-            WORKING.contains("will not close"),
-            "the sentence says the X is refused, rather than leaving it a mystery"
-        );
-        assert!(READY.ends_with('.') && WORKING.ends_with('.'));
-        assert!(NOT_STARTED.ends_with('.') && LOOP_FAILED.ends_with('.'));
+    fn cancel_and_the_install_cannot_both_win() {
+        let first = Reporter::to_nobody();
+        assert!(first.give_up());
+        assert!(first.given_up());
+        assert!(!first.go_ahead(), "nothing is installed after Cancel");
+
+        let second = Reporter::to_nobody();
+        assert!(second.go_ahead());
+        assert!(!second.give_up(), "Cancel is too late");
+        assert!(!second.given_up());
+    }
+
+    #[test]
+    fn the_window_closes_only_when_nothing_is_going_on() {
+        for step in [Step::AskingPermission, Step::Installing, Step::Starting] {
+            let mut busy = state(Purpose::Update, step);
+            assert!(!close(&mut busy));
+            assert!(!busy.closing);
+            assert!(!busy.reporter.given_up());
+        }
+        let mut waiting = state(Purpose::Update, Step::WaitingForBrokey);
+        assert!(!close(&mut waiting), "not before the work has let go");
+        assert!(waiting.closing && waiting.reporter.given_up());
+        assert!(close(&mut state(Purpose::Install, Step::Ready)));
+    }
+
+    /// Enter on a window that has just come up in front of something else
+    /// must not cancel the update.
+    #[test]
+    fn enter_presses_the_main_button_and_never_cancel() {
+        let mut waiting = state(Purpose::Update, Step::WaitingForBrokey);
+        assert_eq!(waiting.focused, None);
+        let focused = waiting.focused;
+        assert!(!act(&mut waiting, focused));
+        assert!(!waiting.reporter.given_up());
+
+        let mut failed = state(Purpose::Update, Step::Ready);
+        failed.work = Some(Arc::new(|_| Step::Finished));
+        failed.show(Step::Failed("It stopped.".into()));
+        assert_eq!(failed.focused, Some(2), "Close");
+        move_focus(&mut failed, false);
+        assert_eq!(failed.focused, Some(0));
+        move_focus(&mut failed, true);
+        assert_eq!(failed.focused, Some(2));
+    }
+
+    /// A copy that carries no package has nothing to try again.
+    #[test]
+    fn a_window_that_only_reports_offers_no_second_try() {
+        let report = state(Purpose::Install, Step::Failed("No package.".into()));
+        let acts: Vec<Act> = report.buttons().iter().map(|b| b.act).collect();
+        assert_eq!(acts, vec![Act::Releases, Act::Close]);
+    }
+
+    #[test]
+    fn a_step_arrives_in_order_and_the_last_one_closes_a_window_that_is_done() {
+        let mut state = state(Purpose::Update, Step::WaitingForBrokey);
+        let inbox = state.reporter.clone();
+        inbox.0.inbox.lock().unwrap().extend([
+            Step::AskingPermission,
+            Step::Installing,
+            Step::Finished,
+        ]);
+        assert_eq!(next_step(&mut state), (false, true));
+        assert_eq!(next_step(&mut state), (false, false));
+        assert_eq!(state.step, Step::Installing);
+        assert_eq!(next_step(&mut state), (true, false));
+        assert_eq!(next_step(&mut state), (false, false), "nothing is left");
+    }
+
+    #[test]
+    fn what_the_window_answers_without_an_install_is_a_sentence() {
+        for said in [NOT_STARTED, LOOP_FAILED, BROKE] {
+            assert!(said.ends_with('.'));
+        }
+    }
+
+    /// Every step in both themes, drawn off the screen into files to be
+    /// looked at: `BROKEY_SHOTS=<folder> cargo test -p brokey -- --ignored
+    /// draws_every_step`.
+    #[test]
+    #[ignore = "draws pictures to look at; needs BROKEY_SHOTS"]
+    fn draws_every_step() {
+        use super::super::steps;
+        let folder = std::path::PathBuf::from(std::env::var_os("BROKEY_SHOTS").unwrap());
+        std::fs::create_dir_all(&folder).unwrap();
+        let failed = steps::failure(steps::DECLINED, Purpose::Update, true);
+        let steps = [
+            ("install-1-ready", Purpose::Install, Step::Ready),
+            ("install-2-working", Purpose::Install, Step::Installing),
+            (
+                "install-3-done",
+                Purpose::Install,
+                Step::Installed("Brokey 0.2.0 is installed. It is in the Start menu.".into()),
+            ),
+            ("update-1-waiting", Purpose::Update, Step::WaitingForBrokey),
+            ("update-2-another", Purpose::Update, Step::WaitingForAnother),
+            ("update-3-asking", Purpose::Update, Step::AskingPermission),
+            ("update-4-installing", Purpose::Update, Step::Installing),
+            ("update-5-starting", Purpose::Update, Step::Starting),
+            ("update-6-failed", Purpose::Update, failed),
+        ];
+        for (theme, palette) in [("dark", DARK), ("light", LIGHT)] {
+            for (name, purpose, step) in &steps {
+                let mut state = state(*purpose, Step::Ready);
+                state.work = Some(Arc::new(|_| Step::Finished));
+                state.show(step.clone());
+                state.palette = palette;
+                state.scale = 1.5;
+                picture(&mut state, &folder.join(format!("{name}-{theme}.bmp")));
+            }
+        }
+    }
+
+    /// Draws one state at the size [`fit_to`] would give it, as a BMP.
+    fn picture(state: &mut State, to: &std::path::Path) {
+        use windows_sys::Win32::Graphics::Gdi::{
+            BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS,
+        };
+        let width = state.px(size::WIDTH);
+        // SAFETY: a memory context and a bitmap made, drawn on, read and
+        // deleted here; the pixels are `width * height` whole words that live
+        // as long as the bitmap.
+        unsafe {
+            let hdc = CreateCompatibleDC(std::ptr::null_mut());
+            let body = font(state.px(size::BODY_TEXT), 400);
+            let texts = texts_height(
+                hdc,
+                body,
+                &state.step.line(),
+                state.step.note(),
+                width - state.px(size::MARGIN) * 2,
+                state.px(size::SMALL_GAP),
+            );
+            DeleteObject(body);
+            let height = content_height(state.scale, texts).max(state.px(size::HEIGHT));
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: height,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..std::mem::zeroed()
+            };
+            let mut bits = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(
+                hdc,
+                &info,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
+            let old = SelectObject(hdc, bitmap);
+            draw(state, hdc, width, height);
+            let length = (width * height * 4) as usize;
+            let pixels = std::slice::from_raw_parts(bits.cast::<u8>(), length).to_vec();
+            SelectObject(hdc, old);
+            DeleteObject(bitmap);
+            DeleteDC(hdc);
+
+            let mut file = b"BM".to_vec();
+            file.extend((54 + length as u32).to_le_bytes());
+            file.extend([0; 4]);
+            file.extend(54u32.to_le_bytes());
+            file.extend(40u32.to_le_bytes());
+            file.extend(width.to_le_bytes());
+            file.extend(height.to_le_bytes());
+            file.extend([1, 0, 32, 0]);
+            file.extend([0; 24]);
+            file.extend(pixels);
+            std::fs::write(to, file).unwrap();
+        }
     }
 
     /// **The dpi is never read before awareness is declared.**

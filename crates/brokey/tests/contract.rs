@@ -15,6 +15,7 @@
 //! types (`Picture | null`, `Screenshot[]`), so a shape two levels down is
 //! held to the same rule.
 
+use brokey_core::selfupdate::flow::{CLOSE_DELAY, Flow, Stage};
 use brokey_core::selfupdate::{Asset, Installation, Release, Version, assemble};
 use brokey_core::updates::UpdateList;
 use brokey_core::*;
@@ -25,6 +26,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Instant;
 
 // ------------------------------------------------------------- the reader
 
@@ -535,6 +537,7 @@ fn release(version: &str) -> Release {
             "brokey_0.2.0_amd64.deb",
             "brokey-0.2.0-1.x86_64.rpm",
             "Brokey-0.2.0-x86_64.AppImage",
+            "brokey-setup-0.2.0-x64.exe",
         ]
         .iter()
         .map(|name| Asset {
@@ -543,6 +546,7 @@ fn release(version: &str) -> Release {
                 "https://github.com/Spillebulle/Brokey/releases/download/v0.2.0/{name}"
             ),
             size: 1,
+            digest: Some(format!("sha256:{}", "ab".repeat(32))),
         })
         .collect(),
     }
@@ -556,6 +560,7 @@ fn everything_the_page_receives_matches_types_ts() {
     };
     for name in [
         "SelfUpdate",
+        "SelfUpdateScreen",
         "Package",
         "App",
         "Op",
@@ -1056,9 +1061,31 @@ fn everything_the_page_receives_matches_types_ts() {
     c.value("SelfUpdate", &failed);
     assert_eq!(
         kinds.len(),
-        4,
-        "the samples should produce all four remedies, and produced {kinds:?}"
+        5,
+        "the samples should produce all five remedies, and produced {kinds:?}"
     );
+
+    // Every screen the update dialog can be sent.
+    let now = Instant::now();
+    let mut flow = Flow::default();
+    c.value("SelfUpdateScreen", &flow.screen(now));
+    flow.begin();
+    c.value("SelfUpdateScreen", &flow.screen(now));
+    flow.stage(Stage::Downloading {
+        received: 1,
+        total: 0,
+    });
+    c.value("SelfUpdateScreen", &flow.screen(now));
+    flow.finished(now, CLOSE_DELAY);
+    c.value("SelfUpdateScreen", &flow.screen(now));
+    flow.cancel_countdown();
+    c.value("SelfUpdateScreen", &flow.screen(now));
+    flow.failed("Setup did not start.".into());
+    c.value("SelfUpdateScreen", &flow.screen(now));
+    flow.reoffer();
+    flow.begin();
+    flow.stopped();
+    c.value("SelfUpdateScreen", &flow.screen(now));
 
     assert!(
         c.errors.is_empty(),

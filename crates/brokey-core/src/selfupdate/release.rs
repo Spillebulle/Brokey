@@ -44,9 +44,17 @@ pub struct Asset {
     /// against it and the page can say how big it is.
     #[serde(default)]
     pub size: u64,
+    /// `"sha256:<hex>"`, GitHub's own figure for the file.
+    #[serde(default)]
+    pub digest: Option<String>,
 }
 
 impl Asset {
+    /// GitHub's SHA-256 as lower-case hex, or `None` without a usable one.
+    pub fn sha256(&self) -> Option<String> {
+        crate::sources::github::sha256_of(self.digest.as_deref())
+    }
+
     /// Whether this is an address Brokey is willing to fetch from.
     ///
     /// Releases are not signed, so the transport is the whole of the
@@ -55,6 +63,7 @@ impl Asset {
     /// there.
     pub fn is_fetchable(&self) -> bool {
         self.browser_download_url.starts_with("https://")
+            || is_rehearsed(&self.browser_download_url)
     }
 }
 
@@ -139,6 +148,24 @@ pub fn parse(json: &str) -> Result<Option<Release>> {
     }))
 }
 
+/// Whether an address is a rehearsal's, on this machine itself. Never, in a
+/// build without the `rehearsal` feature.
+fn is_rehearsed(url: &str) -> bool {
+    cfg!(feature = "rehearsal") && url.starts_with("http://127.0.0.1:")
+}
+
+/// The address asked: GitHub's, and in a rehearsal build the one the
+/// environment names, on the loopback alone.
+fn address() -> String {
+    #[cfg(feature = "rehearsal")]
+    if let Ok(url) = std::env::var("BROKEY_REHEARSAL_RELEASES")
+        && is_rehearsed(&url)
+    {
+        return url;
+    }
+    API_LATEST.to_string()
+}
+
 /// Ask GitHub for the newest release, through the six-hour disk cache, or
 /// past it when `fresh` is set: a check the user asked for by name goes to
 /// GitHub whatever the cache holds, and stores what it gets.
@@ -157,9 +184,9 @@ pub fn parse(json: &str) -> Result<Option<Release>> {
 /// that exists.
 pub fn latest(client: &Client, fresh: bool) -> Result<Option<Release>> {
     let answer = if fresh {
-        client.get_text_fresh(API_LATEST)
+        client.get_text_fresh(&address())
     } else {
-        client.get_text_cached(API_LATEST, CACHE_FOR)
+        client.get_text_cached(&address(), CACHE_FOR)
     };
     match answer {
         Ok(text) => parse(&text),
@@ -260,6 +287,20 @@ mod tests {
         assert_eq!(release.url, RELEASES_PAGE);
         assert_eq!(release.name, "Brokey 1.0.0");
         assert_eq!(release.published, None);
+    }
+
+    /// The switch for a rehearsal is compiled out, not merely unset.
+    #[cfg(not(feature = "rehearsal"))]
+    #[test]
+    fn only_github_is_asked_and_only_over_https() {
+        assert_eq!(address(), API_LATEST);
+        assert!(!is_rehearsed("http://127.0.0.1:8080/latest"));
+        let asset: Asset = serde_json::from_str(
+            r#"{"name":"x","browser_download_url":"http://127.0.0.1:8080/x"}"#,
+        )
+        .unwrap();
+        assert!(!asset.is_fetchable());
+        assert_eq!(asset.sha256(), None);
     }
 
     #[test]

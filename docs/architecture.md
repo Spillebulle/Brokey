@@ -213,7 +213,8 @@ colour in this family means state.
   installation kind is detected, and the remedy is one of: an entry in the
   Updates page (AUR package or archive-enrolled deb/rpm), a download of the
   exact release asset installed through the helper (`pacman -U`, `dpkg -i`,
-  `rpm -U`), an AppImage swap, or a sentence and no name.
+  `rpm -U`), an AppImage swap, the setup executable of the new version on a
+  Windows copy its installer put there, or a sentence and no name.
 - **No network at draw time.** Every remote fetch is behind a command; the
   page renders from what it has and shows `control` blocks where a picture is
   still coming.

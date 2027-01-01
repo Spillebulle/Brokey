@@ -523,6 +523,12 @@ ProductCode in the uninstall keys, or as a portable executable beside a
 writable directory. Each maps to one remedy, and `selfupdate/tests` asserts
 the impossible sentences never appear, as it does for the Linux arms.
 
+(Changed on 2027-01-01.) A copy installed by the MSI updates itself: Brokey
+downloads the setup executable of the new version, compares it with the size
+and the SHA-256 GitHub reports, closes, and that setup executable installs the
+MSI inside it and starts the new Brokey. `CLAUDE.md` says how starting it is
+held narrow, and the screens are `STYLE-GUIDE.md` §18.5's.
+
 ### Packaging
 
 Two assets per architecture, the same pair Muster and Umber publish, built by

@@ -128,10 +128,15 @@ impl Asset {
     /// shape is checked because the digits become an argument of the step
     /// that checks the download.
     pub fn sha256(&self) -> Option<String> {
-        let hex = self.digest.as_deref()?.trim().strip_prefix("sha256:")?;
-        (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-            .then(|| hex.to_ascii_lowercase())
+        sha256_of(self.digest.as_deref())
     }
+}
+
+/// [`Asset::sha256`]'s rule, for Brokey's own release as well.
+pub fn sha256_of(digest: Option<&str>) -> Option<String> {
+    let hex = digest?.trim().strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hex.to_ascii_lowercase())
 }
 
 #[derive(Default, Deserialize)]

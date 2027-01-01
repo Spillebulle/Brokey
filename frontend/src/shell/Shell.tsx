@@ -5,7 +5,6 @@ import { isLive, selectActivePlan, useActivity } from "../activity/store";
 import { ICON } from "../components/icons";
 import { formatCount, plural } from "../format";
 import { sourceLabel, type PlanStatus } from "../types";
-import { SelfUpdateNotice } from "./SelfUpdateNotice";
 import { selectIsWindows, selectNav, useShell, type View } from "./store";
 
 interface NavItem {
@@ -37,7 +36,6 @@ export function Shell({ children }: { children: ReactNode }) {
       <div className="bk-body">
         <Sidebar />
         <main className="bk-content">
-          <SelfUpdateNotice />
           {children}
         </main>
       </div>

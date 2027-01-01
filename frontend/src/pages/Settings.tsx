@@ -29,6 +29,8 @@ const DEFAULTS: Settings = {
   flatpak_scope: "system",
   check_updates_on_start: true,
   self_update_check: true,
+  // Answered once is answered: putting settings back is no reason to ask again.
+  self_update_told: true,
   update_check_minutes: 60,
   split: [],
 };
@@ -58,14 +60,14 @@ function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** One sentence for the toast after a check (§12: say what happened). */
-function checkSentence(result: SelfUpdate): string {
-  if (result.error) return result.error;
-  if (result.latest?.newer) {
-    return result.remedy?.sentence ?? `Brokey ${result.latest.version} is available. This copy is ${result.current}.`;
-  }
-  if (!result.latest) return "No release of Brokey has been published yet.";
-  return `Brokey ${result.current} is the newest version.`;
+/** What the About row says about this version, in place of the question (§18.5). */
+function checkSentence(result: SelfUpdate | null, error: string | null, checking: boolean): string {
+  if (checking) return "Asking GitHub…";
+  if (error) return error;
+  if (result?.error) return result.error;
+  if (result?.latest?.newer) return `Brokey ${result.latest.version} is available.`;
+  if (result?.latest) return `Brokey ${result.current} is the newest release.`;
+  return "Check now asks GitHub which release is newest.";
 }
 
 function Group({ eyebrow, children }: { eyebrow: string; children: ReactNode }) {
@@ -132,6 +134,7 @@ export function SettingsPage() {
   const loadError = useShell((s) => s.loadError);
   const load = useShell((s) => s.load);
   const saveSettings = useShell((s) => s.saveSettings);
+  const showSelfUpdate = useShell((s) => s.showSelfUpdate);
 
   const windows = useShell(selectIsWindows);
   const busy = useBusy();
@@ -166,14 +169,10 @@ export function SettingsPage() {
   const check = async () => {
     setChecking(true);
     try {
-      const result = await api.self_update_check(true);
-      setSelf(result);
+      setSelf(await api.self_update_check(true));
       setSelfError(null);
-      // A check GitHub did not answer is a failure, whatever else the answer holds.
-      toast(checkSentence(result), result.error ? "error" : "good");
     } catch (e) {
       setSelfError(message(e));
-      toast(message(e), "error");
     } finally {
       setChecking(false);
     }
@@ -311,9 +310,15 @@ export function SettingsPage() {
               control={<Toggle label="Check for updates when the window opens" on={settings.check_updates_on_start} onChange={(v) => void save({ check_updates_on_start: v })} />}
             />
             <Setting
-              label="Tell me about new versions of Brokey"
-              note="Asks GitHub for the newest release. Nothing is sent but the version."
-              control={<Toggle label="Tell me about new versions of Brokey" on={settings.self_update_check} onChange={(v) => void save({ self_update_check: v })} />}
+              label="Check for new versions of Brokey on start-up"
+              note="Asks GitHub which release is newest. Nothing is sent but the version."
+              control={
+                <Toggle
+                  label="Check for new versions of Brokey on start-up"
+                  on={settings.self_update_check}
+                  onChange={(v) => void save({ self_update_check: v, self_update_told: true })}
+                />
+              }
             />
             <Setting
               label="Check again every"
@@ -343,35 +348,20 @@ export function SettingsPage() {
                   Brokey <Figure>{version}</Figure>
                 </>
               }
-              note={
-                self ? (
-                  self.error ? (
-                    self.error
-                  ) : self.latest?.newer ? (
-                    <>
-                      <Figure>{self.latest.version}</Figure> is available. {self.remedy?.sentence ?? ""}
-                    </>
-                  ) : self.latest ? (
-                    "This is the newest version."
-                  ) : (
-                    "No release has been published yet."
-                  )
-                ) : selfError ? (
-                  selfError
-                ) : (
-                  "Asking GitHub for the newest release…"
-                )
-              }
+              note={checkSentence(self, selfError, checking)}
               control={
-                checking ? (
-                  <Button icon={<RefreshCw {...ICON} aria-hidden="true" />} disabled disabledReason="A check is already running.">
-                    Checking…
-                  </Button>
-                ) : (
-                  <Button icon={<RefreshCw {...ICON} aria-hidden="true" />} title="Ask GitHub for the newest release now." onClick={() => void check()}>
-                    Check for a new version
-                  </Button>
-                )
+                <div className="bk-btn-group">
+                  {self?.latest?.newer && !checking ? <Button onClick={() => showSelfUpdate(self)}>Show the update…</Button> : null}
+                  {checking ? (
+                    <Button icon={<RefreshCw {...ICON} aria-hidden="true" />} disabled disabledReason="A check is already running.">
+                      Check now
+                    </Button>
+                  ) : (
+                    <Button icon={<RefreshCw {...ICON} aria-hidden="true" />} title="Ask GitHub which release is newest now." onClick={() => void check()}>
+                      Check now
+                    </Button>
+                  )}
+                </div>
               }
             />
             {self ? (

@@ -4,27 +4,31 @@ import { createPortal } from "react-dom";
 import { IconButton } from "./IconButton";
 import { ICON } from "./icons";
 
-export type DialogSize = "small" | "standard" | "large";
+export type DialogSize = "small" | "update" | "standard" | "large";
 
 interface Props {
   open: boolean;
   title: string;
+  /** A mark before the title, in accent: the download mark of an update (§18.5). */
+  mark?: ReactNode;
   /** One line of muted text under the title. */
   subtitle?: string;
-  /** small 430, standard 760, large 1000 × 640; all capped at 92 % of the viewport. */
+  /** small 430, update 560, standard 760, large 1000 × 640; all capped at 92 % of the viewport. */
   size?: DialogSize;
   onClose: () => void;
   /** A note at the left of the footer in dim ("Saved to ..."). */
   note?: ReactNode;
   /** Buttons at the right of the footer, primary rightmost. */
   actions?: ReactNode;
+  /** False for a dialog whose buttons are the only answers; it then has no X. */
+  closeMark?: boolean;
   /** While set, the dialog refuses to close and says this. */
   busy?: string;
   children: ReactNode;
 }
 
 /** A modal (§7.17): chrome on a dimmed page, one fixed size whatever page is in it, Escape closes. */
-export function Dialog({ open, title, subtitle, size = "small", onClose, note, actions, busy, children }: Props) {
+export function Dialog({ open, title, mark, closeMark = true, subtitle, size = "small", onClose, note, actions, busy, children }: Props) {
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const [refused, setRefused] = useState<string | null>(null);
@@ -68,10 +72,13 @@ export function Dialog({ open, title, subtitle, size = "small", onClose, note, a
       <div ref={box} className={cls} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} tabIndex={-1}>
         <div className="bk-dialog-head">
           <div>
-            <h2 id={`${id}-title`}>{title}</h2>
+            <h2 id={`${id}-title`} className={mark ? "bk-dialog-marked" : undefined}>
+              {mark}
+              {title}
+            </h2>
             {subtitle ? <p>{subtitle}</p> : null}
           </div>
-          <IconButton label="Close" icon={<X {...ICON} aria-hidden="true" />} onClick={tryClose} />
+          {closeMark ? <IconButton label="Close" icon={<X {...ICON} aria-hidden="true" />} onClick={tryClose} /> : null}
         </div>
         <div className="bk-dialog-body">{children}</div>
         {note !== undefined || actions || refused ? (

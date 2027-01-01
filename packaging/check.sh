@@ -170,6 +170,24 @@ dupe=$(printf '%s\n' "$guids" | sort | uniq -d | head -1)
     fail "$wxs uses the GUID $dupe more than once; every GUID in it is Brokey's alone, so generate a fresh one for the second"
 ok "the six GUIDs are six and are all different"
 
+# What a failed update leaves. WiX's default removes the old Brokey before the
+# new one's transaction begins, so a new one that fails leaves neither; and the
+# setup window tells the user that the old version is still there.
+grep -q '<MajorUpgrade Schedule="afterInstallInitialize"' "$wxs" || \
+    fail "$wxs does not remove the old version inside the new one's transaction; write Schedule=\"afterInstallInitialize\" on MajorUpgrade, or an update that fails takes Brokey away"
+ok "an update that fails gives the old version back"
+
+# Setup looks for the program it replaces and starts it again afterwards, so
+# the name and the folder in crates/brokey/src/setup/mod.rs are the package's.
+setup=crates/brokey/src/setup/mod.rs
+folder=$(sed -n 's/^const INSTALL_FOLDER: &str = "\([^"]*\)";/\1/p' "$setup")
+program=$(sed -n 's/^const PROGRAM: &str = "\([^"]*\)";/\1/p' "$setup")
+{ [ -n "$folder" ] && grep -q "Name=\"$folder\"" "$wxs"; } || \
+    fail "$setup says the install folder is '$folder' and $wxs names no such folder; make them the same"
+{ [ -n "$program" ] && grep -q "$program" "$wxs"; } || \
+    fail "$setup says the program is '$program' and $wxs installs no such file; make them the same"
+ok "setup and the package agree on $folder/$program"
+
 # WiX's stock dialog set takes exactly two bitmap sizes and no others, and a
 # wrong one is a stretched picture with no error anywhere. The sizes are read
 # out of the BMP headers themselves, two 32-bit integers at bytes 18 and 22,

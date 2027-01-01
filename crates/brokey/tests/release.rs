@@ -148,3 +148,34 @@ fn a_section_stops_at_the_next_version() {
     // published for 0.1.0-rc1 and for 0.1.01.
     assert_eq!(section("## 0.1.01\n\n- x\n", "0.1.0"), None);
 }
+
+/// The `rehearsal` feature lets a test build ask an address of its own for
+/// releases, over plain http. A release built with it would take its updates
+/// from wherever an environment variable says, so nothing that builds one may
+/// name it, and it is never on by itself.
+#[test]
+fn no_release_is_built_as_a_rehearsal() {
+    for file in [
+        ".github/workflows/release.yml",
+        ".github/workflows/ci.yml",
+        "packaging/windows/build-msi.sh",
+        "packaging/linux/build-packages.sh",
+        "package.json",
+        "crates/brokey/tauri.conf.json",
+        "tools/release.sh",
+    ] {
+        let text = read(file);
+        assert!(!text.contains("rehearsal"), "{file} names the feature");
+        assert!(!text.contains("all-features"), "{file} turns it on");
+    }
+    for manifest in ["crates/brokey/Cargo.toml", "crates/brokey-core/Cargo.toml"] {
+        let text = read(manifest);
+        let default = text
+            .lines()
+            .find(|l| l.trim_start().starts_with("default ="));
+        assert!(
+            default.is_none_or(|l| !l.contains("rehearsal")),
+            "{manifest} has it on by default"
+        );
+    }
+}

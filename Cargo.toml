@@ -40,6 +40,9 @@ regex = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 # Only to unwrap that one member. No encryption, no zip64 writing.
 zip = { version = "6", default-features = false, features = ["deflate"] }
+# Brokey's own update compares what it downloaded with GitHub's SHA-256. Tauri
+# already brings this version.
+sha2 = "0.10"
 # The Windows privilege path: a named pipe with its own DACL, and
 # ShellExecuteEx, which is the only call that elevates.
 windows-sys = "0.61"

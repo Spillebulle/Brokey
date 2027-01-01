@@ -515,6 +515,8 @@ export interface Settings {
   flatpak_scope: FlatpakScope;
   check_updates_on_start: boolean;
   self_update_check: boolean;
+  /** The notice that says Brokey checks for new versions has been answered. Nothing is asked by itself before that. */
+  self_update_told: boolean;
   update_check_minutes: number;
   /** App keys the user has split apart because the name match was wrong. */
   split: string[];
@@ -549,14 +551,27 @@ export type SelfUpdateInstaller = "pacmanu" | "dpkgi" | "rpmu" | "flatpakbundle"
 
 /**
  * The one true thing to say about getting the new version (§18.3): never a
- * command that cannot work on this machine. Only install_asset and
- * replace_file are something Brokey runs (`self_update_apply`).
+ * command that cannot work on this machine. install_asset and replace_file
+ * are a plan Brokey runs (`self_update_apply`); run_setup is the Windows
+ * update, downloaded by `self_update_begin`.
  */
 export type SelfUpdateRemedy =
   | { kind: "updates_page"; source: SourceKind; package: string; sentence: string }
   | { kind: "install_asset"; asset: string; url: string; installer: SelfUpdateInstaller; sentence: string }
   | { kind: "replace_file"; path: string; asset: string; url: string; sentence: string }
+  | { kind: "run_setup"; asset: string; url: string; size: number; sha256: string; sentence: string }
   | { kind: "sentence"; sentence: string };
+
+/**
+ * What the update dialog draws while the Windows update runs, sent as
+ * `self-update://screen`. Every line is written by the application.
+ */
+export type SelfUpdateScreen =
+  | { phase: "offer" }
+  | { phase: "working"; line: string; /** 0 to 1; null is an empty bar. */ progress: number | null; can_stop: boolean }
+  | { phase: "stopped" }
+  | { phase: "done"; /** Null once the countdown was cancelled. */ seconds: number | null; left: number | null }
+  | { phase: "failed"; message: string };
 
 export interface SelfUpdate {
   current: string;

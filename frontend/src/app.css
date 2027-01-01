@@ -1899,6 +1899,11 @@ img {
   animation: bk-fade var(--t-open) var(--ease);
 }
 
+/* An update's own width (§18.5). */
+.bk-dialog--update {
+  width: 560px;
+}
+
 .bk-dialog--standard {
   width: 760px;
 }
@@ -1921,6 +1926,17 @@ img {
 
 .bk-dialog-head h2 {
   font-size: var(--text-page);
+}
+
+.bk-dialog-marked {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.bk-dialog-marked > svg {
+  flex: none;
+  color: var(--accent);
 }
 
 .bk-dialog-head p {
@@ -1949,6 +1965,83 @@ img {
 
 .bk-dialog-foot > .bk-btn-group {
   margin-left: auto;
+}
+
+/* The update dialog (§18.5): two facts at the left, the release's own notes at
+   the right in a box that scrolls and never grows, 300 by 170. */
+.bk-update {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.bk-update-offer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 300px);
+  gap: var(--s4);
+  align-items: start;
+}
+
+.bk-update-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px var(--s4);
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.bk-update-facts dd {
+  margin: 0;
+  color: var(--text-strong);
+}
+
+.bk-update-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  height: 170px;
+  padding: 10px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: var(--window);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r-ctl);
+  font-size: var(--text-small);
+  user-select: text;
+}
+
+.bk-update-notes h3 {
+  color: var(--text-dim);
+  font-size: var(--text-tiny);
+}
+
+.bk-update-notes h4 {
+  color: var(--text-strong);
+  font-size: var(--text-small);
+}
+
+.bk-update-notes ul {
+  margin: 0;
+  padding-left: var(--s4);
+}
+
+.bk-update-notes li + li {
+  margin-top: 4px;
+}
+
+.bk-update-small {
+  color: var(--text-dim);
+  font-size: var(--text-tiny);
+}
+
+.bk-update-line {
+  color: var(--text-dim);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.bk-update-count {
+  font-variant-numeric: tabular-nums;
 }
 
 .bk-tip {
@@ -2455,12 +2548,6 @@ img {
   font-size: var(--text-tiny);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* A notice above the page, inside the content column: the self-update sentence. */
-.bk-content-notice {
-  flex: none;
-  padding: var(--s4) var(--s5) 0;
 }
 
 /* ═══ motion (§13): 80 ms hover, 160 ms open, and nothing else ════════════ */

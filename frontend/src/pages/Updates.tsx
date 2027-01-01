@@ -3,17 +3,14 @@
 // the moment a subset of pacman rows is ticked. Update all is the primary
 // action; the activity panel takes over once a plan starts.
 
-import { ArrowRight, ArrowUpDown, CircleCheck, ExternalLink, Layers, RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ArrowRight, ArrowUpDown, CircleCheck, Layers, RefreshCw } from "lucide-react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { startOps } from "../activity/flow";
-import { markSelfUpdate } from "../activity/launch";
-import { useActivity } from "../activity/store";
-import * as api from "../api";
-import { AppIcon, Button, Bytes, Checkbox, Count, Dropdown, EmptyState, Figure, ICON, ICON_EMPTY, MultiSelect, Notice, SearchField, Skeleton, SourceBadge, When, toast } from "../components";
+import { AppIcon, Button, Bytes, Checkbox, Count, Dropdown, EmptyState, Figure, ICON, ICON_EMPTY, MultiSelect, Notice, SearchField, Skeleton, SourceBadge, When } from "../components";
 import type { DropdownOption } from "../components";
 import { useShell } from "../shell/store";
 import { SOURCE_KINDS, type Op, type SelfUpdate, type SourceKind, type Update, type UpdateList } from "../types";
-import { availableKinds, failedSentence, isNewer, message, off, onPlanDone, refKey, sourceOptions } from "./lists/shared";
+import { availableKinds, failedSentence, off, onPlanDone, refKey, sourceOptions } from "./lists/shared";
 import { useUpdates, type UpdatesSort } from "./lists/updatesStore";
 import "./lists/lists.css";
 
@@ -95,45 +92,24 @@ function HeadLine({ list, loading }: { list: UpdateList | null; loading: boolean
   );
 }
 
-/** The notice for a newer Brokey, saying the one true thing about how to get it (§18.3). */
+/** The notice for a newer Brokey: how this copy gets it (§18.3), and the way to the update dialog. */
 function SelfUpdateNotice({ self, hasSelfRow }: { self: SelfUpdate; hasSelfRow: boolean }) {
-  const [busy, setBusy] = useState(false);
+  const show = useShell((s) => s.showSelfUpdate);
   const latest = self.latest;
-  if (!latest || !isNewer(latest.version, self.current)) return null;
+  if (!latest?.newer) return null;
   const remedy = self.remedy;
 
-  let sentence: string;
+  let sentence = "";
   if (!remedy) sentence = `This copy is ${self.installation_label}.`;
-  else if (remedy.kind === "updates_page") sentence = hasSelfRow ? `It is in this list as ${remedy.package}. Tick it and it updates with the rest.` : remedy.sentence;
-  else sentence = remedy.sentence;
-
-  const canApply = remedy?.kind === "install_asset" || remedy?.kind === "replace_file";
-  const apply = async () => {
-    setBusy(true);
-    try {
-      const status = await api.self_update_apply();
-      markSelfUpdate(status.plan.id);
-      useActivity.getState().track(status);
-    } catch (e) {
-      toast(message(e), "error");
-    } finally {
-      setBusy(false);
-    }
-  };
+  else if (remedy.kind === "updates_page" && hasSelfRow) sentence = `It is in this list as ${remedy.package}. Tick it and it updates with the rest.`;
+  else if (remedy.kind !== "run_setup") sentence = remedy.sentence;
 
   return (
     <Notice
       actions={
-        <>
-          {canApply ? (
-            <Button kind="ghost" onClick={() => void apply()} {...off(busy, "The update is starting.")}>
-              Update Brokey
-            </Button>
-          ) : null}
-          <Button kind="ghost" icon={<ExternalLink {...ICON} aria-hidden="true" />} title="Open the release on GitHub." onClick={() => void api.openUrl(latest.url)}>
-            Release notes
-          </Button>
-        </>
+        <Button kind="ghost" onClick={() => show(self)}>
+          Show the update…
+        </Button>
       }
     >
       Brokey <Figure className="bl-figure">{latest.version}</Figure> is available. {sentence}

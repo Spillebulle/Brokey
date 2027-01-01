@@ -26,6 +26,8 @@ const src = join(root, "frontend", "src");
 const ALLOWED_PX = new Set([
   0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 13, 15, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 40, 44, 48, 64, 96,
   100, 150, 240, 260, 264, 280, 430, 760, 1000,
+  // The update dialog and its box of release notes (STYLE-GUIDE §18.5).
+  170, 300, 560,
 ]);
 
 const HEX = /#[0-9a-fA-F]{3,8}\b/g;

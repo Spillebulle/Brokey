@@ -53,10 +53,12 @@ interface ShellState extends Location {
 
   /** What self_update_check answered; null until it has, or when the check is off. */
   selfUpdate: SelfUpdate | null;
-  /** "Later" was pressed: the notice stays away for this session. */
-  selfUpdateHidden: boolean;
-  checkSelfUpdate: (force: boolean) => Promise<void>;
-  hideSelfUpdate: () => void;
+  /** The update dialog is wanted: after a start-up check that found something, or from a button. */
+  updateDialog: boolean;
+  /** The start-up check. Opens the dialog when there is a newer Brokey, and says nothing when it fails. */
+  checkSelfUpdate: () => Promise<void>;
+  showSelfUpdate: (update: SelfUpdate) => void;
+  closeSelfUpdate: () => void;
 
   load: () => Promise<void>;
   /** Ask the application which sources it has again (after a plan: a setup may have brought a tool). A failure keeps what was known. */
@@ -106,15 +108,17 @@ export const useShell = create<ShellState>((set, get) => ({
   setUpdateCount: (updateCount) => set({ updateCount }),
 
   selfUpdate: null,
-  selfUpdateHidden: false,
-  checkSelfUpdate: async (force) => {
+  updateDialog: false,
+  checkSelfUpdate: async () => {
     try {
-      set({ selfUpdate: await api.self_update_check(force) });
+      const selfUpdate = await api.self_update_check(false);
+      set({ selfUpdate, updateDialog: selfUpdate.latest?.newer === true });
     } catch {
-      // A release check that fails is not news: the notice simply does not appear.
+      // Somebody who opened Brokey to work has not asked. Settings gives the reason to those who do.
     }
   },
-  hideSelfUpdate: () => set({ selfUpdateHidden: true }),
+  showSelfUpdate: (selfUpdate) => set({ selfUpdate, updateDialog: true }),
+  closeSelfUpdate: () => set({ updateDialog: false }),
 
   load: async () => {
     try {

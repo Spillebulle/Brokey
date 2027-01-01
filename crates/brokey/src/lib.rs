@@ -28,6 +28,7 @@ pub fn run_showing(show: Option<brokey_core::PackageRef>) {
         unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERING", "1") };
     }
 
+    let machine = std::sync::Arc::new(commands::updater::Real::default());
     tauri::Builder::default()
         .plugin(tauri_plugin_log::Builder::new().build())
         // The page opens homepages and release pages in the browser through
@@ -49,8 +50,14 @@ pub fn run_showing(show: Option<brokey_core::PackageRef>) {
         // the first command that needs it so the window opens before the
         // package databases are read.
         .manage(state::AppState::new())
+        .manage(commands::updater::Updater::new(machine.clone()))
         .invoke_handler(commands::handler())
-        .setup(|_| {
+        .setup(move |app| {
+            machine.is(app.handle().clone());
+            #[cfg(windows)]
+            let _ = std::thread::Builder::new()
+                .name("updates".into())
+                .spawn(commands::updater::sweep_earlier_updates);
             // Once the window is being built, off the thread that builds it.
             #[cfg(windows)]
             let _ = std::thread::Builder::new()

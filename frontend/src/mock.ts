@@ -30,6 +30,7 @@ import type {
   Screenshot,
   SearchResult,
   SelfUpdate,
+  SelfUpdateScreen,
   Settings,
   Shown,
   SourceKind,
@@ -56,8 +57,16 @@ const MB = 1000 * 1000;
 //   ?hold               the plan runner pauses part way through its first step
 //   ?hold=auth          pauses while waiting for the password
 //   ?hold=unknown       pauses inside a step that reports no fraction (an AUR build)
-//   ?selfupdate=asset   the release check answers an install_asset remedy
-//   ?selfupdate=none    this copy is the newest, so no notice
+//   ?selfupdate=setup   a newer Brokey, for a copy the Windows package installed:
+//                       the update dialog comes up and the whole update can be
+//                       pressed through (add ?platform=windows)
+//   ?selfupdate=asset   the same with an install_asset remedy
+//   ?selfupdate=aur     the same with the AUR's own package
+//                       Without it this copy is the newest, so no dialog.
+//   ?screen=...         with ?selfupdate=setup, the dialog stands still on one
+//                       screen: contacting, downloading, unknown, stopping,
+//                       done, cancelled, stopped or failed
+//   ?told=0             the notice before the first check has not been answered
 //   ?leftovers=1        a removal ends with a scan (Discord's, as in the
 //                       design's section 6) and the holding area has two
 //                       entries, one of them waiting. Combine it with
@@ -2056,6 +2065,7 @@ let settings: Settings = {
   flatpak_scope: "system",
   check_updates_on_start: true,
   self_update_check: true,
+  self_update_told: PARAMS.get("told") !== "0",
   update_check_minutes: 60,
   split: [],
   show_system_startup: PARAMS.has("system"),
@@ -2152,7 +2162,8 @@ const SELF_UPDATE: SelfUpdate = {
   current: "0.1.0",
   latest: {
     version: "0.2.0",
-    notes: "- Search across pacman, the AUR and Flatpak in one list.\n- Updates page with a self-update notice.\n- Drivers and firmware through chwd and fwupd.",
+    notes:
+      "- Brokey updates itself on Windows. Press Update now, and the new version starts by itself when it is in place.\n- An AUR package no longer blocks a system update. Brokey builds the package again in the same go, or says why it cannot.\n- After an update, Brokey names the AUR packages that ask for a library the update took away.\n- **Startup** shows what starts with the machine, and `systemd` units among it.\n- Removing an application on Windows ends with a look at what it left behind.",
     published: NOW - 1 * DAY,
     url: "https://github.com/Spillebulle/Brokey/releases/tag/v0.2.0",
     newer: true,
@@ -2170,7 +2181,7 @@ const SELF_UPDATE: SelfUpdate = {
 
 const SELF_ASSET = "brokey-bin-0.2.0-1-x86_64.pkg.tar.zst";
 
-/** The release check as the switch asks: the AUR remedy by default, an asset install, or nothing new. */
+/** The release check as the switch asks: nothing new by default. */
 function selfUpdate(): SelfUpdate {
   switch (PARAMS.get("selfupdate")) {
     case "asset":
@@ -2186,11 +2197,105 @@ function selfUpdate(): SelfUpdate {
           sentence: `This machine does not have the Spillebulle archive, so pacman has nothing newer to offer. Brokey will download ${SELF_ASSET} and install it with pacman. That package adds the archive, and pacman keeps Brokey up to date from then on.`,
         },
       };
-    case "none":
-      return { ...SELF_UPDATE, latest: null, remedy: null };
-    default:
+    case "setup":
+      return {
+        ...SELF_UPDATE,
+        installation: { kind: "msi" },
+        installation_label: "the Windows installer package",
+        remedy: {
+          kind: "run_setup",
+          asset: SETUP_ASSET,
+          url: `https://github.com/Spillebulle/Brokey/releases/download/v0.2.0/${SETUP_ASSET}`,
+          size: 15_204_352,
+          sha256: "0".repeat(64),
+          sentence: `Brokey will download ${SETUP_ASSET} and install it over this copy.`,
+        },
+      };
+    case "aur":
       return SELF_UPDATE;
+    default:
+      return { ...SELF_UPDATE, latest: { ...SELF_UPDATE.latest!, version: SELF_UPDATE.current, newer: false }, remedy: null };
   }
+}
+
+const SETUP_ASSET = "brokey-setup-0.2.0-x64.exe";
+
+/** The screens of the Windows update, each as the application would word it. */
+const SCREENS: Record<string, SelfUpdateScreen> = {
+  offer: { phase: "offer" },
+  contacting: { phase: "working", line: "contacting GitHub", progress: null, can_stop: true },
+  downloading: downloading(0.38),
+  unknown: { phase: "working", line: "downloading, 4.0 MB so far", progress: null, can_stop: true },
+  checking: { phase: "working", line: "checking the length and the SHA-256 against GitHub's figures", progress: 0.88, can_stop: false },
+  stopping: { phase: "working", line: "stopping…", progress: 0.05 + 0.8 * 0.38, can_stop: false },
+  done: { phase: "done", seconds: 4, left: 0.8 },
+  cancelled: { phase: "done", seconds: null, left: null },
+  stopped: { phase: "stopped" },
+  failed: {
+    phase: "failed",
+    message: `Brokey could not download ${SETUP_ASSET}: the connection broke off. The version you are running was left as it was.`,
+  },
+};
+
+function downloading(share: number): SelfUpdateScreen {
+  const mb = (n: number) => (n < 10 ? n.toFixed(1) : n.toFixed(0));
+  return { phase: "working", line: `downloading, ${mb(14.5 * share)} MB of 15 MB (${Math.floor(share * 100)}%)`, progress: 0.05 + 0.8 * share, can_stop: true };
+}
+
+let updateScreen: SelfUpdateScreen = SCREENS[PARAMS.get("screen") ?? "offer"] ?? SCREENS.offer;
+let updateTimer: number | undefined;
+const updateListeners = new Set<(screen: SelfUpdateScreen) => void>();
+
+function showScreen(next: SelfUpdateScreen): void {
+  updateScreen = next;
+  for (const listener of updateListeners) listener(next);
+}
+
+/** Show these one after the other, and stop when another button starts something else. */
+function playScreens(screens: SelfUpdateScreen[], every: number): void {
+  window.clearInterval(updateTimer);
+  const left = [...screens];
+  updateTimer = window.setInterval(() => {
+    const next = left.shift();
+    if (next) showScreen(next);
+    else window.clearInterval(updateTimer);
+  }, every);
+}
+
+export async function self_update_screen(): Promise<SelfUpdateScreen> {
+  return updateScreen;
+}
+
+export function onSelfUpdateScreen(handler: (screen: SelfUpdateScreen) => void): () => void {
+  updateListeners.add(handler);
+  return () => void updateListeners.delete(handler);
+}
+
+export async function self_update_begin(): Promise<void> {
+  showScreen(SCREENS.contacting);
+  const shares = Array.from({ length: 21 }, (_, i) => downloading(i / 20));
+  const count = [5, 4, 3, 2, 1].flatMap((seconds) => Array.from({ length: 5 }, (): SelfUpdateScreen => ({ phase: "done", seconds, left: seconds / 5 })));
+  playScreens([...shares, SCREENS.checking, ...count, SCREENS.cancelled], 200);
+}
+
+export async function self_update_stop(): Promise<void> {
+  showScreen(SCREENS.stopping);
+  playScreens([SCREENS.stopped], 400);
+}
+
+/** A browser has no Brokey to close, so the countdown ends where Cancel would leave it. */
+export async function self_update_close(): Promise<void> {
+  await self_update_stay();
+}
+
+export async function self_update_stay(): Promise<void> {
+  window.clearInterval(updateTimer);
+  showScreen(SCREENS.cancelled);
+}
+
+export async function self_update_again(): Promise<void> {
+  window.clearInterval(updateTimer);
+  showScreen(SCREENS.offer);
 }
 
 export async function self_update_check(force: boolean): Promise<SelfUpdate> {

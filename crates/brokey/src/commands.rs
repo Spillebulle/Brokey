@@ -16,12 +16,14 @@
 //! up through `active_plans`.
 
 pub mod selfupdate_adapter;
+pub mod updater;
 
 pub use selfupdate_adapter::SelfUpdate;
 
 use crate::settings::Settings;
 use crate::state::{AppState, PlanStatus};
 use brokey_core::cleanup::holding::Listing;
+use brokey_core::selfupdate::flow::Screen;
 use brokey_core::updates::UpdateList;
 use brokey_core::{
     DriversReport, Event, FeaturesReport, Findings, Op, Package, PackageRef, Plan, Query,
@@ -29,6 +31,7 @@ use brokey_core::{
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Invoke;
+use updater::Updater;
 
 /// The event name the page listens on for a running transaction.
 pub const TRANSACTION_EVENT: &str = "transaction://event";
@@ -66,6 +69,12 @@ pub fn handler() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 'static 
         settings_set,
         self_update_check,
         self_update_apply,
+        self_update_screen,
+        self_update_begin,
+        self_update_stop,
+        self_update_close,
+        self_update_stay,
+        self_update_again,
         group_split,
         launch_targets,
         open_app,
@@ -296,6 +305,53 @@ async fn self_update_apply(
     let state = state.inner().clone();
     let emit = emitter(app);
     blocking(move || logic::self_update_apply(&state, emit)).await
+}
+
+/// The update dialog's screen, for a page that has just loaded.
+#[tauri::command]
+fn self_update_screen(updater: tauri::State<'_, Updater>) -> Result<Screen, String> {
+    Ok(updater.screen())
+}
+
+/// "Update now". Every screen after this one arrives as
+/// `self-update://screen`.
+#[tauri::command]
+fn self_update_begin(
+    state: tauri::State<'_, AppState>,
+    updater: tauri::State<'_, Updater>,
+) -> Result<(), String> {
+    updater.begin(state.inner())
+}
+
+/// "Cancel" while it downloads.
+#[tauri::command]
+fn self_update_stop(updater: tauri::State<'_, Updater>) -> Result<(), String> {
+    updater.stop();
+    Ok(())
+}
+
+/// "Close Brokey now". On a worker: it waits for setup's window.
+#[tauri::command]
+async fn self_update_close(
+    state: tauri::State<'_, AppState>,
+    updater: tauri::State<'_, Updater>,
+) -> Result<(), String> {
+    let (state, updater) = (state.inner().clone(), updater.inner().clone());
+    blocking(move || updater.close(&state)).await
+}
+
+/// "Cancel" on the countdown: Brokey stays open.
+#[tauri::command]
+fn self_update_stay(updater: tauri::State<'_, Updater>) -> Result<(), String> {
+    updater.stay();
+    Ok(())
+}
+
+/// "Try again", back to the offer.
+#[tauri::command]
+fn self_update_again(updater: tauri::State<'_, Updater>) -> Result<(), String> {
+    updater.again();
+    Ok(())
 }
 
 #[tauri::command]
@@ -758,7 +814,7 @@ pub mod logic {
                 "There is nothing to do. Everything asked for is already in place.".to_string(),
             );
         }
-        Ok(start_plan(state, store, plan, emit))
+        start_plan(state, store, plan, emit)
     }
 
     /// Record the plan and run it on a thread of its own. The thread holds a
@@ -778,9 +834,9 @@ pub mod logic {
         store: Arc<Store>,
         plan: Plan,
         emit: impl Fn(&Event) + Send + Sync + 'static,
-    ) -> String {
+    ) -> Result<String, String> {
         let id = plan.id.clone();
-        state.add_plan(plan.clone());
+        state.admit_plan(plan.clone())?;
         // The runner is made here, before the thread, so its cancel token
         // is on record by the time the id reaches the page. Every runner
         // shares one queue: two plans that both reach pacman would fight
@@ -810,7 +866,7 @@ pub mod logic {
             state.push_event(&id, event.clone());
             emit(&event);
         }
-        id
+        Ok(id)
     }
 
     /// The one helper every plan in this process shares once it has been
@@ -896,7 +952,7 @@ pub mod logic {
         if !force && let Some(cached) = state.cached_self_update(SELF_UPDATE_MAX_AGE) {
             return Ok(cached);
         }
-        if !force && !state.settings().self_update_check {
+        if !force && !state.settings().may_check_itself() {
             return Ok(selfupdate_adapter::unchecked());
         }
         let result = state.check_self_update(force)?;
@@ -922,7 +978,7 @@ pub mod logic {
         if plan.steps.is_empty() {
             return Err("The update has no steps to run on this machine. The check says how to get it instead.".to_string());
         }
-        Ok(start_plan(state, state.store(), plan, emit))
+        start_plan(state, state.store(), plan, emit)
     }
 
     /// Remember that this edition does not belong to its group.
@@ -1314,7 +1370,8 @@ mod tests {
         let (tx, rx) = mpsc::channel::<Event>();
         let id = start_plan(&state, state.store(), plan, move |e| {
             let _ = tx.send(e.clone());
-        });
+        })
+        .expect("nothing is closing");
         assert_eq!(id, "plan-test");
 
         // The step fails; the plan must still end with a PlanFinished the
@@ -1562,6 +1619,17 @@ mod tests {
             "nothing was asked, so nothing was cached"
         );
         assert!(asked.lock().unwrap().is_empty(), "the setting was honoured");
+
+        // On, but the notice that says so has not been answered yet.
+        let mut settings = state.settings();
+        settings.self_update_check = true;
+        assert!(
+            !settings.self_update_told,
+            "a first start has not been told"
+        );
+        state.set_settings(settings.clone()).unwrap();
+        self_update_check(&state, false).unwrap();
+        assert!(asked.lock().unwrap().is_empty(), "nothing leaves before it");
 
         let forced = self_update_check(&state, true).unwrap();
         assert_eq!(forced.current, env!("CARGO_PKG_VERSION"));

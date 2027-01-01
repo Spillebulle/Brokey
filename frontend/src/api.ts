@@ -22,6 +22,7 @@ import type {
   Query,
   SearchResult,
   SelfUpdate,
+  SelfUpdateScreen,
   Settings,
   Shown,
   SourceKind,
@@ -175,6 +176,50 @@ export function self_update_check(force: boolean): Promise<SelfUpdate> {
 
 export function self_update_apply(): Promise<PlanStatus> {
   return inTauri ? call("self_update_apply") : mock().then((m) => m.self_update_apply());
+}
+
+/** The screen the Windows update is on, for a dialog that has just opened. */
+export function self_update_screen(): Promise<SelfUpdateScreen> {
+  return inTauri ? call("self_update_screen") : mock().then((m) => m.self_update_screen());
+}
+
+/** "Update now": download the setup program. What follows arrives through {@link onSelfUpdateScreen}. */
+export function self_update_begin(): Promise<void> {
+  return inTauri ? call("self_update_begin") : mock().then((m) => m.self_update_begin());
+}
+
+/** Ask the download to stop. The screen that follows says whether it did. */
+export function self_update_stop(): Promise<void> {
+  return inTauri ? call("self_update_stop") : mock().then((m) => m.self_update_stop());
+}
+
+/** Start the setup program and close Brokey. Rejects with the reason when Brokey stays open. */
+export function self_update_close(): Promise<void> {
+  return inTauri ? call("self_update_close") : mock().then((m) => m.self_update_close());
+}
+
+/** Stop the countdown: Brokey stays open and nothing is installed. */
+export function self_update_stay(): Promise<void> {
+  return inTauri ? call("self_update_stay") : mock().then((m) => m.self_update_stay());
+}
+
+/** Back to the offer after a stop or a failure. */
+export function self_update_again(): Promise<void> {
+  return inTauri ? call("self_update_again") : mock().then((m) => m.self_update_again());
+}
+
+/** Every screen of the Windows update. Returns the unsubscribe. */
+export function onSelfUpdateScreen(handler: (screen: SelfUpdateScreen) => void): () => void {
+  if (!inTauri) {
+    const pending = mock().then((m) => m.onSelfUpdateScreen(handler));
+    return () => {
+      void pending.then((unsubscribe) => unsubscribe());
+    };
+  }
+  const pending = listen<SelfUpdateScreen>("self-update://screen", (e) => handler(e.payload));
+  return () => {
+    void pending.then((unlisten) => unlisten());
+  };
 }
 
 /** For each reference, what Open would open (an entry's file name or a command line), or null when there is nothing to open. */

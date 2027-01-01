@@ -12,38 +12,43 @@
 pub mod payload;
 
 #[cfg(windows)]
+mod open;
+pub mod steps;
+#[cfg(windows)]
 mod window;
 
 #[cfg(windows)]
+use brokey_core::selfupdate::handover::Handover;
+#[cfg(windows)]
 use std::path::{Path, PathBuf};
-
-/// What a run of `--install` came to: the sentence to show, and the exit code
-/// to return.
-///
-/// One value rather than a `println!` at each failure, because the same words
-/// go to two places, the console and the line under the window's title, and
-/// two statements of a sentence is how the two come to disagree.
 #[cfg(windows)]
-pub struct Outcome {
-    /// What happened, worded for whoever double-clicked the file.
-    pub sentence: String,
-    /// 0 when Brokey is installed, 1 when it is not.
-    pub code: i32,
+use steps::{Ended, Purpose, Step};
+#[cfg(windows)]
+use window::Reporter;
+
+/// The name the package gives the program, and its folder under Program
+/// Files. `packaging/check.sh` holds both to `packaging/windows/brokey.wxs`.
+#[cfg(windows)]
+const PROGRAM: &str = "brokey.exe";
+#[cfg(windows)]
+const INSTALL_FOLDER: &str = "Brokey";
+
+/// A first install: `--install`, or a double click. Lifts the MSI out of this
+/// file, puts it somewhere msiexec can read, and runs it while the window says
+/// what is happening. Answers the exit code: 0 when Brokey is installed.
+#[cfg(windows)]
+pub fn install() -> i32 {
+    run(Purpose::Install, Handover::default())
 }
 
+/// `--install-update`: the same for a Brokey that is closing to be replaced.
+/// Nobody presses anything, and the new version is started at the end.
 #[cfg(windows)]
-impl Outcome {
-    fn installed(sentence: String) -> Self {
-        Self { sentence, code: 0 }
-    }
-
-    fn failed(sentence: String) -> Self {
-        Self { sentence, code: 1 }
-    }
+pub fn update(handover: Handover) -> i32 {
+    run(Purpose::Update, handover)
 }
 
-/// `--install`: lift the MSI out of this file, put it somewhere msiexec can
-/// read, and run it while the window says what is happening.
+/// Both of them.
 ///
 /// The version comes from this file's own stem, so
 /// `brokey-setup-0.1.5-x64.exe` says "Install Brokey 0.1.5" at the top of
@@ -59,9 +64,11 @@ impl Outcome {
 /// during it would be the MSI that got the administrator prompt. Reading it
 /// once, before anything is drawn, puts the whole of the window's life behind
 /// the read; the bytes then travel to the worker thread by value and nothing
-/// touches that path again.
+/// touches that path again. An update is closed at the front as well: the
+/// Brokey that started this holds the file it compared until this window is
+/// there (`selfupdate::stored`).
 #[cfg(windows)]
-pub fn install() -> i32 {
+fn run(purpose: Purpose, handover: Handover) -> i32 {
     let executable = std::env::current_exe();
     let version = match &executable {
         Ok(path) => version_in(path),
@@ -71,18 +78,31 @@ pub fn install() -> i32 {
         // failure a moment later.
         Err(_) => env!("CARGO_PKG_VERSION").to_string(),
     };
-    let title = format!("Install Brokey {version}");
 
-    let outcome = match own_image(executable) {
-        Err(sentence) => window::report(&title, Outcome::failed(sentence)),
+    let last = match own_image(executable) {
+        Err(sentence) => window::report(purpose, &version, Step::Failed(sentence)),
         // A copy carrying no package has nothing to offer, so it says so from
         // the moment the window opens rather than after a button press. This
         // is the real read rather than the sixteen-byte probe, because the
         // bytes are already here.
         Ok(image) if payload::read(&image).is_none() => {
-            window::report(&title, Outcome::failed(NO_PACKAGE.to_string()))
+            window::report(purpose, &version, Step::Failed(NO_PACKAGE.to_string()))
         }
-        Ok(image) => window::show(&title, Box::new(move || install_from(&image, &version))),
+        Ok(image) => {
+            let job = Job {
+                purpose,
+                version: version.clone(),
+                // Looked up at once, while it is certainly the Brokey that
+                // started this.
+                first: handover.wait_for.and_then(open::Other::brokey),
+                program: program_path(handover.start, std::env::var_os("ProgramFiles")),
+            };
+            window::show(
+                purpose,
+                &version,
+                std::sync::Arc::new(move |reporter| job.run(&image, reporter)),
+            )
+        }
     };
 
     // Said twice on purpose. `brokey --install` is a text-mode run, so it has
@@ -90,13 +110,112 @@ pub fn install() -> i32 {
     // should be told what happened as well as the window. A double-click from
     // Explorer takes no console and these two lines reach nobody, which is
     // what the window is there for. `main.rs` and `console.rs` say how.
-    if outcome.code == 0 {
-        println!("{}", outcome.sentence);
+    let sentence = last.line();
+    if matches!(last, Step::Installed(_) | Step::Finished) {
+        println!("{sentence}");
+        0
     } else {
-        eprintln!("{}", outcome.sentence);
+        eprintln!("{sentence}");
+        1
     }
-    outcome.code
 }
+
+/// Where Brokey is, or will be: what the closing Brokey said, and otherwise
+/// where the package puts it.
+#[cfg(windows)]
+fn program_path(said: Option<PathBuf>, program_files: Option<std::ffi::OsString>) -> PathBuf {
+    said.unwrap_or_else(|| {
+        PathBuf::from(program_files.unwrap_or_else(|| r"C:\Program Files".into()))
+            .join(INSTALL_FOLDER)
+            .join(PROGRAM)
+    })
+}
+
+/// One run of setup, which Try again runs again.
+#[cfg(windows)]
+struct Job {
+    purpose: Purpose,
+    version: String,
+    /// The Brokey that started this, while it is still closing.
+    first: Option<open::Other>,
+    /// The `brokey.exe` being replaced, and started afterwards.
+    program: PathBuf,
+}
+
+#[cfg(windows)]
+impl Job {
+    /// Wait, install, start. Answers the step the window ends on.
+    fn run(&self, image: &[u8], reporter: &Reporter) -> Step {
+        let files = [
+            self.program.clone(),
+            self.program.with_file_name("brokey-helper.exe"),
+        ];
+        let free = steps::wait_until_free(
+            || self.first.as_ref().is_some_and(open::Other::is_running),
+            || open::any_in_use(&files),
+            || reporter.given_up(),
+            |step| reporter.say(step),
+            std::thread::sleep,
+        );
+        // Asked of the same switch Cancel turns, so a press that came in
+        // after the last look still counts.
+        if !free || !reporter.go_ahead() {
+            return Step::Failed(GIVEN_UP.to_string());
+        }
+        reporter.say(Step::AskingPermission);
+        match install_from(image, &self.version, reporter) {
+            Ended::Not(why) => steps::failure(&why, self.purpose, self.program.is_file()),
+            Ended::Installed { restart } => self.installed(restart, reporter),
+        }
+    }
+
+    fn installed(&self, restart: bool, reporter: &Reporter) -> Step {
+        let version = &self.version;
+        if restart {
+            return Step::Installed(format!(
+                "Brokey {version} is installed. Windows asked for a restart to finish putting it \
+                 in place, so restart when it suits you."
+            ));
+        }
+        if self.purpose == Purpose::Install {
+            return Step::Installed(format!(
+                "Brokey {version} is installed. It is in the Start menu."
+            ));
+        }
+        reporter.say(Step::Starting);
+        // Through Explorer, like every application Brokey opens: it starts at
+        // the user's own level whatever level this is running at, so an
+        // elevated setup never leaves an elevated Brokey behind.
+        let brokey = brokey_core::launch::Launch::Shortcut(self.program.clone());
+        match crate::commands::logic::start(&brokey) {
+            Ok(()) => Step::Finished,
+            // The package went in, and that is what was asked for. Calling it
+            // a failure would send somebody looking for a fault.
+            Err(why) => {
+                log::warn!("installed, but Brokey was not started: {why}");
+                Step::Installed(format!(
+                    "Brokey {version} is installed. Start it from the Start menu."
+                ))
+            }
+        }
+    }
+}
+
+/// The button a failed update has. Explorer hands the address to the browser
+/// at the user's own level. By its full path: a bare name is looked for beside
+/// setup first, and setup lies in the folder downloads land in.
+#[cfg(windows)]
+fn open_releases_page() {
+    let page = brokey_core::selfupdate::RELEASES_PAGE;
+    let explorer = brokey_core::launch::explorer_program();
+    if let Err(e) = std::process::Command::new(explorer).arg(page).spawn() {
+        log::warn!("could not open {page}: {e}");
+    }
+}
+
+/// What the window answers when the wait for Brokey was given up.
+#[cfg(windows)]
+const GIVEN_UP: &str = "Nothing was installed. Brokey is still the version you had.";
 
 /// This process's own executable, as bytes.
 ///
@@ -122,19 +241,19 @@ fn own_image(executable: std::io::Result<PathBuf>) -> Result<Vec<u8>, String> {
     })
 }
 
-/// The install itself, over the bytes [`install`] already read.
+/// The install itself, over the bytes [`run`] already read.
 ///
-/// A function of the image and nothing else, which is what lets the test
-/// reach the "carries no installer" answer with a handful of invented bytes
-/// and no file, no staging and no msiexec anywhere near it.
+/// A function of the image, which is what lets the test reach the "carries no
+/// installer" answer with a handful of invented bytes and no file, no staging
+/// and no msiexec anywhere near it.
 #[cfg(windows)]
-fn install_from(image: &[u8], version: &str) -> Outcome {
+fn install_from(image: &[u8], version: &str, reporter: &Reporter) -> Ended {
     match staging::stage(image, version) {
         // `staged` takes its own folder away when it goes out of scope, so
         // every path out of here leaves the same nothing behind.
-        Ok(Some(staged)) => run_installer(&staged, version),
-        Ok(None) => Outcome::failed(NO_PACKAGE.to_string()),
-        Err(e) => Outcome::failed(format!(
+        Ok(Some(staged)) => run_installer(&staged, version, reporter),
+        Ok(None) => Ended::Not(NO_PACKAGE.to_string()),
+        Err(e) => Ended::Not(format!(
             "Brokey could not put the installer in a folder of its own under {}: {e}. \
              Check that the folder exists, that you can write to it, and that there is room \
              on the drive it is on.",
@@ -195,6 +314,7 @@ mod staging {
     use std::path::{Path, PathBuf};
 
     use super::payload;
+    use brokey_core::selfupdate::stored::scratch_name;
 
     /// A package written out of an executable image, and the folder it is
     /// alone in.
@@ -277,51 +397,15 @@ mod staging {
         Ok(Some(staged))
     }
 
-    /// A folder name nobody can have chosen in advance.
-    ///
-    /// Sixty-four bits from the system's own random source, which is what
-    /// `BCryptGenRandom` with `USE_SYSTEM_PREFERRED_RNG` asks for, and the
-    /// clock after it so two runs cannot collide even if that source were
-    /// ever to repeat itself. The process id is deliberately **not** in here:
-    /// it is short, it is reused, and a reader could work it out.
-    ///
-    /// If the random source fails, which it does not on a machine that can
-    /// run Windows at all, the name falls back to the clock alone. That is
-    /// weaker, and it is `create_dir` in [`stage`] rather than this name that
-    /// makes a guess useless: a folder somebody else made is refused, not
-    /// written into.
-    fn scratch_name() -> String {
-        use windows_sys::Win32::Security::Cryptography::{
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
-        };
-
-        let mut bytes = [0u8; 8];
-        // SAFETY: a null algorithm handle is what `USE_SYSTEM_PREFERRED_RNG`
-        // requires, and the buffer and its length describe `bytes`, which is
-        // alive for the call. A non-zero `NTSTATUS` means it wrote nothing,
-        // which is why the result is only used when it is zero.
-        let status = unsafe {
-            BCryptGenRandom(
-                std::ptr::null_mut(),
-                bytes.as_mut_ptr(),
-                bytes.len() as u32,
-                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-            )
-        };
-        let random = if status == 0 {
-            u64::from_le_bytes(bytes)
-        } else {
-            0
-        };
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|since| since.as_nanos())
-            .unwrap_or(0);
-        format!("{random:016x}-{nanos:x}")
+    /// The staged package, compared and held: while this exists the file can
+    /// be read by others and not written, renamed or deleted.
+    pub(super) struct Held {
+        _file: std::fs::File,
     }
 
     /// Whether the staged file is still, byte for byte, the package that was
-    /// lifted out of the image and written a moment ago.
+    /// lifted out of the image and written a moment ago; and from then on, it
+    /// stays that.
     ///
     /// **This is what keeps the exception in `CLAUDE.md` narrow.** The one
     /// place in Brokey outside `transaction/elevate/` that raises an
@@ -330,21 +414,34 @@ mod staging {
     /// image. Prose cannot hold that; this can, because a file that has
     /// changed is refused and nothing is elevated.
     ///
+    /// **The comparison is made through the handle that is kept.** The prompt
+    /// can stand for minutes, and a file that was compared and closed again
+    /// could be swapped for all of them.
+    ///
     /// `Err` carries the sentence to show, already worded for whoever is
     /// reading the window.
-    pub(super) fn still_the_package(staged: &Staged<'_>) -> Result<(), String> {
-        match std::fs::read(&staged.file) {
-            Ok(on_disk) if on_disk == staged.package => Ok(()),
+    pub(super) fn still_the_package(staged: &Staged<'_>) -> Result<Held, String> {
+        use std::io::Read;
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let mut on_disk = Vec::with_capacity(staged.package.len());
+        let read = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&staged.file)
+            .and_then(|mut file| file.read_to_end(&mut on_disk).map(|_| file));
+        match read {
+            Ok(file) if on_disk == staged.package => Ok(Held { _file: file }),
             Ok(_) => Err(format!(
                 "The installer at {} is not the one Brokey wrote there a moment ago, so it \
                  was not run and nothing was installed. Something else on this machine \
-                 changed the file. Run the setup executable again, and if it happens again, \
-                 run a virus scan before installing anything.",
+                 changed the file.",
                 staged.file.display()
             )),
             Err(e) => Err(format!(
                 "Brokey could not read back the installer it had just written to {}: {e}. \
-                 Nothing was installed. Run the setup executable again.",
+                 Nothing was installed.",
                 staged.file.display()
             )),
         }
@@ -378,15 +475,23 @@ mod staging {
             let staged = stage(&carrier, "0.0.0-test")
                 .expect("the package is staged")
                 .expect("the image carries one");
-            assert!(
-                still_the_package(&staged).is_ok(),
-                "the file as written must be accepted"
-            );
+            let held = still_the_package(&staged).expect("the file as written must be accepted");
+
+            // While it is held it is the file that was compared, and msiexec
+            // can read it all the same.
+            assert!(std::fs::read(staged.file()).is_ok());
+            assert!(std::fs::write(staged.file(), b"swapped").is_err());
+            assert!(std::fs::remove_file(staged.file()).is_err());
+            let aside = staged.file().with_extension("old");
+            assert!(std::fs::rename(staged.file(), aside).is_err());
+            drop(held);
 
             // What an attacker swapping the file in the gap would leave
             // behind.
             std::fs::write(staged.file(), b"a different installer entirely").expect("the swap");
-            let refused = still_the_package(&staged).expect_err("a changed file must be refused");
+            let refused = still_the_package(&staged)
+                .err()
+                .expect("a changed file must be refused");
             assert!(
                 refused.contains("is not the one Brokey wrote there a moment ago"),
                 "the sentence says what happened: {refused}"
@@ -431,22 +536,6 @@ mod staging {
                 .expect("the second")
                 .expect("one");
             assert_ne!(first.folder, second.folder);
-
-            // And the first sixteen characters, which are the random half,
-            // differ on their own: a clock that did not move would otherwise
-            // be the only thing keeping two runs apart.
-            let names: Vec<String> = (0..8).map(|_| scratch_name()).collect();
-            let random_halves: std::collections::HashSet<&str> =
-                names.iter().map(|name| &name[..16]).collect();
-            assert_eq!(
-                random_halves.len(),
-                names.len(),
-                "eight names, eight different random halves"
-            );
-            assert!(
-                random_halves.iter().any(|half| *half != "0000000000000000"),
-                "the system random source answered, rather than the fallback"
-            );
         }
     }
 }
@@ -454,8 +543,19 @@ mod staging {
 #[cfg(windows)]
 use staging::{Staged, still_the_package};
 
-/// Runs `msiexec /i <package> /qn` with one administrator prompt, and waits
-/// for it to finish.
+/// Runs `msiexec /i <package> /qn /norestart` with one administrator prompt,
+/// and waits for it to finish.
+///
+/// **There is no log, and that is deliberate.** `/l*v <file>` would have an
+/// elevated process write to a path in a folder the user's own programs can
+/// write, where one of them could have put a link to a file it may not touch.
+/// That is more than this exception was given for. msiexec's exit code comes
+/// back here, and its reasons are in the Application event log, which is
+/// where a failure sends the reader.
+///
+/// **`/norestart` is not decoration.** A silent install that wants a restart
+/// makes one, without a word and without asking. With the switch it says so
+/// in its exit code instead, and the window says it to the user.
 ///
 /// **Why the prompt is raised here rather than left to Windows Installer.**
 /// `packaging/windows/brokey.wxs` declares `Scope="perMachine"`, so the
@@ -473,18 +573,21 @@ use staging::{Staged, still_the_package};
 /// runs the privileged steps, so the window never holds administrator rights.
 /// None of that is available here. `brokey-helper` is one of the files this
 /// package is on its way to putting on the machine, so it cannot be what
-/// installs it, and the window started afterwards is started by Windows from
-/// the Start menu with the user's own token, never by this process. What is
-/// elevated here is msiexec, for as long as msiexec runs, and nothing else.
+/// installs it, and the Brokey opened after an update is opened by Explorer
+/// with the user's own token, never by this process. What is elevated here is
+/// msiexec, for as long as msiexec runs, and nothing else. An update changes
+/// nothing about that: what Brokey downloads is this setup program, which is
+/// started as the user and elevates the package in its own file.
 ///
 /// **And it is narrow by construction, not by promise.** It takes a
 /// [`Staged`], whose fields only `staging` can fill and only out of an
 /// executable image, and it checks with [`still_the_package`] immediately
-/// before the call that the file is byte for byte what was written. The image
-/// itself came from `current_exe()` in [`install`], before the window opened.
+/// before the call that the file is byte for byte what was written, and keeps
+/// it open, so that nobody can change it, until msiexec has ended. The image
+/// itself came from `current_exe()` in [`run`], before the window opened.
 /// A file that is not that gets no prompt.
 #[cfg(windows)]
-fn run_installer(staged: &Staged<'_>, version: &str) -> Outcome {
+fn run_installer(staged: &Staged<'_>, version: &str, reporter: &Reporter) -> Ended {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use windows_sys::Win32::Foundation::ERROR_CANCELLED;
     use windows_sys::Win32::System::Threading::{
@@ -499,15 +602,24 @@ fn run_installer(staged: &Staged<'_>, version: &str) -> Outcome {
     // Last thing before the prompt, and deliberately the last thing: the
     // shorter the gap between this and `ShellExecuteExW`, the less there is
     // to slip through it.
-    if let Err(sentence) = still_the_package(staged) {
-        return Outcome::failed(sentence);
-    }
+    // Held until msiexec has ended, which is the end of this function.
+    let _held = match still_the_package(staged) {
+        Ok(held) => held,
+        Err(sentence) => return Ended::Not(sentence),
+    };
 
-    let file = wide_null("msiexec.exe");
+    let Some(msiexec) = msiexec_path() else {
+        return Ended::Not(
+            "Windows did not say where its System32 folder is, so Windows Installer could not \
+             be started."
+                .to_string(),
+        );
+    };
+    let file = wide_null(&msiexec.display().to_string());
     let verb = wide_null("runas");
     // The path is quoted because the user's temporary folder sits under their
     // profile, and profile names have spaces in them more often than not.
-    let parameters = wide_null(&format!("/i \"{}\" /qn", staged.file().display()));
+    let parameters = wide_null(&parameters(staged.file()));
 
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -526,6 +638,9 @@ fn run_installer(staged: &Staged<'_>, version: &str) -> Outcome {
         // Nothing to show: `/qn` means msiexec draws no interface, and this
         // window is the interface.
         nShow: SW_HIDE,
+        // The question belongs to this window, so it comes up in front of it
+        // rather than as a flashing button on the taskbar.
+        hwnd: reporter.window(),
         ..Default::default()
     };
 
@@ -536,16 +651,11 @@ fn run_installer(staged: &Staged<'_>, version: &str) -> Outcome {
     if started == 0 {
         let error = std::io::Error::last_os_error();
         if error.raw_os_error() == Some(ERROR_CANCELLED as i32) {
-            return Outcome::failed(
-                "You did not allow the change, so nothing was installed. Brokey installs for \
-                 everyone on this machine, which is what Windows asks about. Run the setup \
-                 executable again and choose Yes."
-                    .to_string(),
-            );
+            return Ended::Not(steps::DECLINED.to_string());
         }
-        return Outcome::failed(format!(
-            "Brokey could not start Windows Installer: {error}. Check that msiexec.exe is in \
-             the System32 folder of this Windows installation."
+        return Ended::Not(format!(
+            "Brokey could not start Windows Installer at {}: {error}.",
+            msiexec.display()
         ));
     }
 
@@ -556,9 +666,9 @@ fn run_installer(staged: &Staged<'_>, version: &str) -> Outcome {
     // behaviour rather than an error found later. Checked, therefore, rather
     // than assumed.
     if info.hProcess.is_null() {
-        return Outcome::failed(
+        return Ended::Not(
             "Windows did not start Windows Installer and did not say why, so nothing was \
-             installed. Run the setup executable again."
+             installed."
                 .to_string(),
         );
     }
@@ -568,6 +678,9 @@ fn run_installer(staged: &Staged<'_>, version: &str) -> Outcome {
     // real process handle this call now owns exclusively. Owning it here is
     // what closes it.
     let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess as RawHandle) };
+
+    // The question has been answered with yes.
+    reporter.say(Step::Installing);
 
     // SAFETY: `process` owns a live process handle for the whole of this call,
     // and `INFINITE` is the documented "wait until it exits" value. The wait
@@ -586,76 +699,44 @@ fn run_installer(staged: &Staged<'_>, version: &str) -> Outcome {
     // rather than the still-running placeholder.
     let read = unsafe { GetExitCodeProcess(process.as_raw_handle() as _, &mut code) };
     if read == 0 {
-        return Outcome::failed(format!(
+        return Ended::Not(format!(
             "Windows Installer finished but Brokey could not read what it answered: {}. \
              Look in Add or remove programs to see whether Brokey {version} is there.",
             std::io::Error::last_os_error()
         ));
     }
-    outcome_of(code, version)
+    steps::ended(code)
 }
 
-/// Windows Installer's exit code, as a sentence.
+/// Windows' own msiexec, by its full path.
 ///
-/// The six named here are the ones somebody installing Brokey actually meets;
-/// everything else is the number and a place to look, which is more use than
-/// a guess at what it meant.
+/// **Never by its bare name.** Windows looks for a bare name in the current
+/// folder first, and setup's is as a rule the one it was downloaded to, where
+/// any program of the user's can put an `msiexec.exe` of its own. That one
+/// would then be what the permission prompt is for.
 #[cfg(windows)]
-fn outcome_of(code: u32, version: &str) -> Outcome {
-    /// Installed, and Windows wants a restart before everything is in place.
-    const REBOOT_REQUIRED: u32 = 3010;
-    /// Stopped rather than finished.
-    const USER_EXIT: u32 = 1602;
-    /// Another install is holding the Windows Installer service.
-    const ALREADY_RUNNING: u32 = 1618;
-    /// The package will not replace the version already on the machine.
-    const WRONG_VERSION: u32 = 1638;
-    /// The rights the prompt was for did not arrive.
-    const NO_PRIVILEGE: u32 = 1925;
+fn msiexec_path() -> Option<PathBuf> {
+    Some(brokey_core::selfupdate::stored::system_directory()?.join("msiexec.exe"))
+}
 
-    match code {
-        0 => Outcome::installed(format!(
-            "Brokey {version} is installed. It is in the Start menu."
-        )),
-        REBOOT_REQUIRED => Outcome::installed(format!(
-            "Brokey {version} is installed. Windows asked for a restart to finish putting it \
-             in place, so restart when it suits you."
-        )),
-        USER_EXIT => Outcome::failed(
-            "The installation was stopped before it finished, so nothing was changed. Run the \
-             setup executable again to install Brokey."
-                .to_string(),
-        ),
-        ALREADY_RUNNING => Outcome::failed(
-            "Another installation is already running on this machine. Wait for it to finish, \
-             then run the setup executable again."
-                .to_string(),
-        ),
-        WRONG_VERSION => Outcome::failed(format!(
-            "Another version of Brokey is already installed and this package will not replace \
-             it. Remove the installed copy through Add or remove programs, then run the setup \
-             executable for {version} again."
-        )),
-        NO_PRIVILEGE => Outcome::failed(
-            "Windows Installer did not get the administrator rights it needs, so Brokey is not \
-             installed. Brokey installs for everyone on this machine. Run the setup executable \
-             again and choose Yes when Windows asks."
-                .to_string(),
-        ),
-        other => Outcome::failed(format!(
-            "Windows Installer stopped with code {other}, so Brokey is not installed. Run the \
-             setup executable again; if it stops again, Windows Installer writes the reason \
-             into the Application event log as an MsiInstaller entry."
-        )),
-    }
+/// msiexec's command line.
+///
+/// **A path is quoted and a switch never is.** The user's temporary folder is
+/// under their profile, and profile names have spaces in them more often than
+/// not; and msiexec reads its own command line and does not know a switch in
+/// quotes. Umber quoted both once, and its setup stood still behind a usage
+/// dialog nobody could see.
+#[cfg(windows)]
+fn parameters(package: &Path) -> String {
+    format!("/i \"{}\" /qn /norestart", package.display())
 }
 
 /// Encodes a Rust string as a null-terminated UTF-16 buffer, the form every
 /// wide Win32 entry point in this subsystem expects.
 ///
-/// Here rather than in each module that calls Win32, because [`window`] wants
-/// the same thing and two copies of a function this short is how two copies
-/// come to differ.
+/// Here rather than in each module that calls Win32, because [`window`] and
+/// [`open`] want the same thing and two copies of a function this short is how
+/// two copies come to differ.
 #[cfg(windows)]
 fn wide_null(s: &str) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
@@ -681,12 +762,40 @@ mod tests {
     /// `install`.
     #[test]
     fn a_copy_with_no_package_says_so_and_installs_nothing() {
-        let outcome = install_from(b"MZ this is an ordinary program", "0.1.4");
-        assert_eq!(outcome.sentence, NO_PACKAGE);
-        assert_eq!(outcome.code, 1, "a copy that cannot install answers 1");
+        let reporter = Reporter::to_nobody();
+        let ended = install_from(b"MZ this is an ordinary program", "0.1.4", &reporter);
+        assert_eq!(ended, Ended::Not(NO_PACKAGE.to_string()));
         assert!(
-            outcome.sentence.contains("brokey-setup-"),
+            NO_PACKAGE.contains("brokey-setup-"),
             "the sentence names the file that does carry the installer"
+        );
+    }
+
+    #[test]
+    fn what_is_elevated_is_windows_own_msiexec_by_its_full_path() {
+        let path = msiexec_path().expect("Windows knows where it is");
+        assert!(path.is_absolute() && path.is_file(), "{}", path.display());
+        assert!(path.ends_with(r"System32\msiexec.exe") || path.ends_with(r"system32\msiexec.exe"));
+    }
+
+    #[test]
+    fn a_path_is_quoted_and_a_switch_never_is() {
+        assert_eq!(
+            parameters(Path::new(r"C:\Users\Some One\Temp\brokey-0.2.0.msi")),
+            r#"/i "C:\Users\Some One\Temp\brokey-0.2.0.msi" /qn /norestart"#
+        );
+    }
+
+    #[test]
+    fn brokey_is_started_from_where_it_was_or_where_the_package_puts_it() {
+        let moved = PathBuf::from(r"D:\Apps\Brokey\brokey.exe");
+        assert_eq!(
+            program_path(Some(moved.clone()), Some(r"C:\Program Files".into())),
+            moved
+        );
+        assert_eq!(
+            program_path(None, Some(r"E:\Programs".into())),
+            PathBuf::from(r"E:\Programs\Brokey\brokey.exe")
         );
     }
 
@@ -711,23 +820,5 @@ mod tests {
             version_in(Path::new(r"C:\Users\someone\Downloads\installer.exe")),
             env!("CARGO_PKG_VERSION")
         );
-    }
-
-    /// Two codes mean Brokey is on the machine and every other means it is
-    /// not, and the exit code this process returns is that answer. A sentence
-    /// saying one thing and a code saying the other is the failure this
-    /// pins.
-    #[test]
-    fn only_a_finished_install_answers_zero() {
-        assert_eq!(outcome_of(0, "0.1.4").code, 0);
-        assert_eq!(outcome_of(3010, "0.1.4").code, 0);
-        for stopped in [1602u32, 1618, 1638, 1925, 1603, 1] {
-            let outcome = outcome_of(stopped, "0.1.4");
-            assert_eq!(outcome.code, 1, "{stopped} is not an install");
-            assert!(
-                outcome.sentence.ends_with('.'),
-                "{stopped} answers a sentence"
-            );
-        }
     }
 }

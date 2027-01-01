@@ -27,10 +27,18 @@ mod console;
 /// opened a window rather than printing the help that `cli::run` has always
 /// had an arm for.
 ///
-/// `--install` is the odd one: it draws a window of its own on Windows
-/// rather than printing a table. What it shares with the other four is the
-/// only thing this list is about, which is that it must not reach Tauri.
-const TEXT_FLAGS: [&str; 5] = ["--help", "-h", "--version", "-V", "--install"];
+/// `--install` and `--install-update` are the odd ones: they draw a window of
+/// their own on Windows rather than printing a table. What they share with
+/// the other four is the only thing this list is about, which is that they
+/// must not reach Tauri.
+const TEXT_FLAGS: [&str; 6] = [
+    "--help",
+    "-h",
+    "--version",
+    "-V",
+    "--install",
+    "--install-update",
+];
 
 /// Whether these arguments are a text-mode command rather than the window.
 ///
@@ -159,6 +167,10 @@ mod tests {
     #[test]
     fn the_install_flag_is_not_the_window() {
         assert!(is_text_mode(&args(&["--install"])));
+        // What a Brokey that is being replaced starts setup with.
+        let update = args(&["--install-update", "--wait-for", "7"]);
+        assert!(is_text_mode(&update));
+        assert_eq!(launch(&update), Launch::Text);
     }
 
     /// **What makes a binary the installer, at the one place it is decided.**

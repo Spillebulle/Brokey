@@ -5,7 +5,7 @@
 //! something.** An upgrade command given to a machine with nowhere to
 //! upgrade from is worse than no message, because the package manager
 //! answers it confidently and the user concludes they are up to date. So
-//! every remedy here is one of four shapes, chosen from the
+//! every remedy here is one of five shapes, chosen from the
 //! [`Installation`] and never from a guess:
 //!
 //! * [`Remedy::UpdatesPage`]: the package manager is where this copy came
@@ -19,6 +19,10 @@
 //!   the helper.
 //! * [`Remedy::ReplaceFile`]: the copy is Brokey's own file, so the new
 //!   one is put in its place.
+//! * [`Remedy::RunSetup`]: the copy is the Windows installer's, so the
+//!   release's own setup program is fetched, compared with GitHub's length
+//!   and SHA-256, and started as Brokey closes. Not a plan: setup replaces
+//!   the program that would be running it.
 //! * [`Remedy::Sentence`]: nothing Brokey can do; the sentence says what
 //!   the user can. It names a file only when that file is in the release.
 //!
@@ -207,6 +211,16 @@ pub enum Remedy {
         url: String,
         sentence: String,
     },
+    /// Fetch the release's setup program and start it as Brokey closes. Only
+    /// offered with a length and a SHA-256 to hold the download to.
+    RunSetup {
+        asset: String,
+        url: String,
+        size: u64,
+        /// Lower-case hex.
+        sha256: String,
+        sentence: String,
+    },
     /// Nothing Brokey can run. A struct variant rather than a newtype,
     /// because an internally tagged enum cannot serialise a bare string and
     /// because every variant then carries `sentence` for the page to read.
@@ -219,6 +233,7 @@ impl Remedy {
             Remedy::UpdatesPage { sentence, .. }
             | Remedy::InstallAsset { sentence, .. }
             | Remedy::ReplaceFile { sentence, .. }
+            | Remedy::RunSetup { sentence, .. }
             | Remedy::Sentence { sentence } => sentence,
         }
     }
@@ -226,12 +241,15 @@ impl Remedy {
     /// The release asset this remedy would fetch, if any.
     pub fn asset(&self) -> Option<&str> {
         match self {
-            Remedy::InstallAsset { asset, .. } | Remedy::ReplaceFile { asset, .. } => Some(asset),
+            Remedy::InstallAsset { asset, .. }
+            | Remedy::ReplaceFile { asset, .. }
+            | Remedy::RunSetup { asset, .. } => Some(asset),
             Remedy::UpdatesPage { .. } | Remedy::Sentence { .. } => None,
         }
     }
 
-    /// Whether Brokey can carry this out itself, as a plan.
+    /// Whether Brokey can carry this out itself, as a plan. Not
+    /// [`Remedy::RunSetup`], which the update dialog carries out.
     pub fn is_actionable(&self) -> bool {
         matches!(
             self,
@@ -396,18 +414,33 @@ pub fn remedy(
             },
         },
 
-        // Windows Installer owns the files, and the helper's closed list has
-        // no entry that runs an installer Brokey downloaded, so this is a
-        // sentence naming the file rather than a plan. The setup program
-        // carries the same MSI, whose MajorUpgrade replaces this copy.
-        Installation::Msi => Remedy::Sentence {
-            sentence: match asset(Format::WindowsSetup) {
-                Some(a) => format!(
-                    "This copy was installed by Brokey's Windows installer. \
-                     Take {} from the releases page and run it, and it replaces this copy in place.",
-                    a.name
-                ),
-                None => none_for(Format::WindowsSetup, latest, arch),
+        // Windows Installer owns the files, so the new version goes in through
+        // the release's own setup program, whose MSI replaces this copy. It
+        // is started only when there is a length and a SHA-256 to hold it to;
+        // without them the user is told which file to take.
+        Installation::Msi => match asset(Format::WindowsSetup) {
+            Some(a) => match a.sha256() {
+                Some(sha256) if a.size > 0 => Remedy::RunSetup {
+                    asset: a.name.clone(),
+                    url: a.browser_download_url.clone(),
+                    size: a.size,
+                    sha256,
+                    sentence: format!(
+                        "Brokey will download {}, close, and start it. It puts {latest} in place of \
+                         this copy and opens it.",
+                        a.name
+                    ),
+                },
+                _ => Remedy::Sentence {
+                    sentence: format!(
+                        "This copy was installed by Brokey's Windows installer. \
+                         Take {} from the releases page and run it, and it replaces this copy in place.",
+                        a.name
+                    ),
+                },
+            },
+            None => Remedy::Sentence {
+                sentence: none_for(Format::WindowsSetup, latest, arch),
             },
         },
 
@@ -510,6 +543,7 @@ mod tests {
             name: "brokey_0.2.0_amd64.deb".into(),
             browser_download_url: "http://github.com/x/brokey_0.2.0_amd64.deb".into(),
             size: 1,
+            digest: None,
         }];
         assert_eq!(find(&assets, Format::Deb, Some(Arch::X86_64)), None);
         let r = remedy(
