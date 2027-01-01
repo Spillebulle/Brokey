@@ -2,7 +2,7 @@
 
 Newest first. Each section is the release's notes, published verbatim.
 
-## 0.1.12
+## 0.1.13
 
 - Brokey and its installer no longer need Microsoft's Visual C++ runtime, which a fresh Windows may not have. Before, they could not start there.
 - On Windows, Brokey now updates itself. When a newer version is out it shows the release's notes with Update now, Not now and Never ask again. Update now downloads it and compares it with the size and the SHA-256 GitHub reports, then Brokey closes, Windows asks for permission once, and the new version starts by itself. Cancel works until Brokey closes, and then nothing has been installed. This starts with the next update after this one: this version still has to be installed by hand.

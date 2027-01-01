@@ -21,12 +21,11 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::System::Threading::WaitForInputIdle;
 
-/// How long Brokey waits for setup's window before it closes anyway.
-const SETUP_OPENS_MS: u32 = 15_000;
-
-/// How long a setup program without a window gets to end before it counts as
-/// running.
-const ENDS_WITHIN: Duration = Duration::from_secs(2);
+/// How long Brokey waits for setup's window, or for setup to end without one,
+/// before it closes anyway. Generous, because the file is new: Windows may
+/// scan it before its first instruction runs, and a program that only says no
+/// has taken more than two seconds to do it on a busy ARM64 machine.
+const SETUP_OPENS: Duration = Duration::from_secs(15);
 
 /// A setup program that was compared and is being held.
 pub struct Stored {
@@ -135,18 +134,15 @@ impl Stored {
 
 /// Wait for setup's window, and answer with its exit code if it has ended.
 fn gone_already(setup: &mut Child) -> Option<i32> {
+    let limit = Instant::now() + SETUP_OPENS;
     // SAFETY: the handle is the live child's own, which `setup` keeps open
     // for longer than this call.
-    let waited = unsafe { WaitForInputIdle(setup.as_raw_handle() as _, SETUP_OPENS_MS) };
+    let waited =
+        unsafe { WaitForInputIdle(setup.as_raw_handle() as _, SETUP_OPENS.as_millis() as u32) };
     // 0 is the only answer that means its window is there. Any other comes at
     // once for a process that has none, one that is about to end among them,
-    // so that one gets a moment to do it.
-    let until = Instant::now()
-        + if waited == 0 {
-            Duration::ZERO
-        } else {
-            ENDS_WITHIN
-        };
+    // so that one gets what is left of the time to do it.
+    let until = if waited == 0 { Instant::now() } else { limit };
     loop {
         match setup.try_wait() {
             Ok(Some(status)) => return Some(status.code().unwrap_or(-1)),
