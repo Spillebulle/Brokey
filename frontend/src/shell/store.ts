@@ -57,6 +57,8 @@ interface ShellState extends Location {
   updateDialog: boolean;
   /** The start-up check. Opens the dialog when there is a newer Brokey, and says nothing when it fails. */
   checkSelfUpdate: () => Promise<void>;
+  /** Ask GitHub past every cache, after a download that failed. An answer with nothing newer keeps what was known. */
+  askAgainForSelfUpdate: () => Promise<void>;
   showSelfUpdate: (update: SelfUpdate) => void;
   closeSelfUpdate: () => void;
 
@@ -115,6 +117,14 @@ export const useShell = create<ShellState>((set, get) => ({
       set({ selfUpdate, updateDialog: selfUpdate.latest?.newer === true });
     } catch {
       // Somebody who opened Brokey to work has not asked. Settings gives the reason to those who do.
+    }
+  },
+  askAgainForSelfUpdate: async () => {
+    try {
+      const selfUpdate = await api.self_update_check(true);
+      if (selfUpdate.latest?.newer) set({ selfUpdate });
+    } catch {
+      // What is known stays, and the download says what is wrong.
     }
   },
   showSelfUpdate: (selfUpdate) => set({ selfUpdate, updateDialog: true }),

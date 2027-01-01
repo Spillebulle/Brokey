@@ -117,7 +117,7 @@ pub fn fetch(
         }
         let n = answer
             .read(&mut piece)
-            .map_err(|e| failed(format!("the connection broke off ({e})")))?;
+            .map_err(|_| failed("the connection broke off".to_string()))?;
         if n == 0 {
             break;
         }
@@ -263,7 +263,7 @@ mod tests {
         // The server promises all of it and hangs up half way.
         let w = wanted(answering(ok(body.len()), body[..300_000].to_vec()), &body);
         let why = failure(fetch(&plain(), &w, &|| false, &mut |_| {}));
-        assert!(why.contains("broke off"), "{why}");
+        assert!(why.contains("the connection broke off. "), "{why}");
         // And one that ends early without having promised more.
         let w = wanted(answering(ok(300_000), body[..300_000].to_vec()), &body);
         let why = failure(fetch(&plain(), &w, &|| false, &mut |_| {}));

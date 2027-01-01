@@ -357,8 +357,18 @@ function Done({ screen, close }: { screen: Extract<SelfUpdateScreen, { phase: "d
   );
 }
 
-/** Screen 4. Try again goes back to the offer and starts nothing by itself. */
+/**
+ * Screen 4. Try again goes back to the offer and starts nothing by itself. After a failure it asks GitHub first: the
+ * answer is kept for six hours, and a file that was replaced since would fail against it every time.
+ */
 function Ended({ title, close, releases, children }: { title: string; close: () => void; releases?: boolean; children: ReactNode }) {
+  const askAgain = useShell((s) => s.askAgainForSelfUpdate);
+  const [asking, setAsking] = useState(false);
+  const again = async () => {
+    setAsking(true);
+    if (releases) await askAgain();
+    tell(api.self_update_again());
+  };
   const leave = () => {
     close();
     // The next time the dialog opens it begins with the offer.
@@ -375,7 +385,9 @@ function Ended({ title, close, releases, children }: { title: string; close: () 
       actions={
         <>
           {releases ? <Releases /> : null}
-          <Button onClick={() => tell(api.self_update_again())}>Try again</Button>
+          <Button onClick={() => void again()} {...off(asking, "Asking GitHub which release is newest.")}>
+            Try again
+          </Button>
           <Button kind="primary" onClick={leave}>
             Close
           </Button>

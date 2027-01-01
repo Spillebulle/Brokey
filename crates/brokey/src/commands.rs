@@ -947,7 +947,9 @@ pub mod logic {
     /// six hours on disk; a forced check (the button) goes past both to
     /// GitHub, an unforced one (start-up) reads the caches and asks only
     /// when the setting allows it, because that is what the setting
-    /// promises.
+    /// promises. A check that failed is answered but not kept over an
+    /// earlier answer: an update that was found is still there without a
+    /// network.
     pub fn self_update_check(state: &AppState, force: bool) -> Result<SelfUpdate, String> {
         if !force && let Some(cached) = state.cached_self_update(SELF_UPDATE_MAX_AGE) {
             return Ok(cached);
@@ -956,7 +958,9 @@ pub mod logic {
             return Ok(selfupdate_adapter::unchecked());
         }
         let result = state.check_self_update(force)?;
-        state.store_self_update(result.clone());
+        if result.error.is_none() || state.cached_self_update(SELF_UPDATE_MAX_AGE).is_none() {
+            state.store_self_update(result.clone());
+        }
         Ok(result)
     }
 
@@ -1592,6 +1596,34 @@ mod tests {
             );
             assert_eq!(!state.has_store(), forgotten, "ok {ok}");
         }
+    }
+
+    #[test]
+    fn a_check_that_fails_does_not_forget_the_update_an_earlier_one_found() {
+        let answers = Mutex::new(vec![
+            brokey_core::selfupdate::SelfUpdate {
+                error: Some("GitHub did not answer.".into()),
+                ..selfupdate_adapter::unchecked()
+            },
+            brokey_core::selfupdate::SelfUpdate {
+                remedy: Some(brokey_core::selfupdate::Remedy::Sentence {
+                    sentence: "found".into(),
+                }),
+                ..selfupdate_adapter::unchecked()
+            },
+        ]);
+        let checker: SelfUpdateChecker =
+            Arc::new(move |_| Ok(answers.lock().unwrap().pop().unwrap()));
+        let state =
+            AppState::with_store_and_checker(scratch_path("forgets"), empty_store(), checker);
+        self_update_check(&state, true).unwrap();
+
+        let failed = self_update_check(&state, true).unwrap();
+        assert!(failed.error.is_some(), "the one who asked is told why");
+        let kept = state
+            .cached_self_update(Duration::from_secs(3600))
+            .expect("the answer that is known");
+        assert!(kept.remedy.is_some() && kept.error.is_none(), "{kept:?}");
     }
 
     #[test]
