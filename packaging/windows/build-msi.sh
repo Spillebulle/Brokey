@@ -53,8 +53,9 @@ for exe in brokey.exe brokey-helper.exe; do
     }
 done
 
-# Neither may need the Visual C++ runtime, which a fresh Windows does not have.
-python packaging/windows/check-runtime.py "$bindir/brokey.exe" "$bindir/brokey-helper.exe"
+# Neither may need the Visual C++ runtime, which a fresh Windows does not have,
+# and brokey.exe, which is setup too, may not load what lies beside it.
+python packaging/windows/check-runtime.py "$bindir/brokey-helper.exe" --system32 "$bindir/brokey.exe"
 
 # The installer's own artwork and the application icon, drawn by
 # `tools/make-art.py` and committed rather than generated here. Checked by name

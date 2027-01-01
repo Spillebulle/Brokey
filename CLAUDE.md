@@ -378,6 +378,8 @@ These were decided before the first line and are not re-litigated in a fix:
   is in `.cargo/config.toml` and again in the env of the jobs in `ci.yml` and
   `release.yml`, because a `RUSTFLAGS` in the environment replaces the file's.
   `packaging/windows/check-runtime.py` reads the built programs and fails.
+  It also asks for `/DEPENDENTLOADFLAG:0x800` (`crates/brokey/build.rs`): setup
+  lies in Downloads, and its DLLs come from System32 and not from beside it.
 - **A failed update has to leave the old version.** That is
   `MajorUpgrade Schedule="afterInstallInitialize"` in `brokey.wxs`, which
   `packaging/check.sh` holds in place.
