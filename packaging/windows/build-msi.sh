@@ -8,7 +8,7 @@
 # it rather than repeating the command line, which is how the two stopped
 # agreeing in a sibling.
 #
-# Needs: wix 5, WixToolset.UI.wixext, WixToolset.Util.wixext.
+# Needs: wix 5, WixToolset.UI.wixext, WixToolset.Util.wixext, and python.
 #
 #   dotnet tool install --global wix --version 5.0.2
 #   wix extension add -g WixToolset.UI.wixext/5.0.2
@@ -52,6 +52,9 @@ for exe in brokey.exe brokey-helper.exe; do
         exit 1
     }
 done
+
+# Neither may need the Visual C++ runtime, which a fresh Windows does not have.
+python packaging/windows/check-runtime.py "$bindir/brokey.exe" "$bindir/brokey-helper.exe"
 
 # The installer's own artwork and the application icon, drawn by
 # `tools/make-art.py` and committed rather than generated here. Checked by name

@@ -150,6 +150,11 @@ jobs:
   rust:
     name: rust ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    env:
+      # Windows: the C runtime goes into the programs, as in .cargo/config.toml,
+      # which a RUSTFLAGS here replaces. For the whole job, so that every cargo
+      # call in it agrees and none builds brokey.exe again without it.
+      RUSTFLAGS: "-D warnings${{ startsWith(matrix.os, 'windows') && ' -C target-feature=+crt-static' || '' }}"
     strategy:
       fail-fast: false
       matrix:

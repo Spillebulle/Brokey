@@ -373,6 +373,11 @@ These were decided before the first line and are not re-litigated in a fix:
 - **The `rehearsal` cargo feature** lets a test build take its releases from
   the address in `BROKEY_REHEARSAL_RELEASES`, over http. Never in a release:
   `crates/brokey/tests/release.rs` refuses it in everything that builds one.
+- **Brokey brings the C runtime with it.** A fresh Windows has no
+  `vcruntime140.dll`, and up to 0.1.11 both programs asked for it. `+crt-static`
+  is in `.cargo/config.toml` and again in the env of the jobs in `ci.yml` and
+  `release.yml`, because a `RUSTFLAGS` in the environment replaces the file's.
+  `packaging/windows/check-runtime.py` reads the built programs and fails.
 - **A failed update has to leave the old version.** That is
   `MajorUpgrade Schedule="afterInstallInitialize"` in `brokey.wxs`, which
   `packaging/check.sh` holds in place.

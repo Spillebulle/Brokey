@@ -1,0 +1,9 @@
+# A fresh Windows has no vcruntime140.dll, and nothing Brokey ships brings one:
+# without this neither the setup program nor Brokey starts there. So the C
+# runtime is linked into brokey.exe and brokey-helper.exe, on x86-64 and ARM64.
+#
+# A RUSTFLAGS in the environment replaces this, without a word. The workflows
+# set one, so they carry the same flag, and packaging/windows/check-runtime.py
+# asks the built programs themselves.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

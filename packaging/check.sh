@@ -188,6 +188,25 @@ program=$(sed -n 's/^const PROGRAM: &str = "\([^"]*\)";/\1/p' "$setup")
     fail "$setup says the program is '$program' and $wxs installs no such file; make them the same"
 ok "setup and the package agree on $folder/$program"
 
+# A fresh Windows has no Visual C++ runtime, so Brokey carries it: crt-static in
+# .cargo/config.toml for a build by hand, and again in each workflow, because
+# cargo takes a RUSTFLAGS from the environment instead of the file's and both
+# workflows set one. In a job's own env and not a step's: the step that makes
+# the setup executable runs cargo too, and with other flags it would build
+# brokey.exe again without it. What was built is read by check-runtime.py.
+static='target-feature=+crt-static'
+grep -q "$static" .cargo/config.toml 2>/dev/null || \
+    fail ".cargo/config.toml does not link the C runtime in on Windows; add $static for the msvc targets, or Brokey does not start on a fresh Windows"
+for workflow in .github/workflows/ci.yml .github/workflows/release.yml; do
+    grep -q "^      RUSTFLAGS: .*matrix\.os.*$static" "$workflow" || \
+        fail "$workflow sets RUSTFLAGS, which replaces the one in .cargo/config.toml, and no job's env in it has $static for Windows"
+done
+for user in packaging/windows/build-msi.sh .github/workflows/release.yml; do
+    grep -q 'packaging/windows/check-runtime.py' "$user" || \
+        fail "$user does not run packaging/windows/check-runtime.py on what was built"
+done
+ok "Windows builds carry the C runtime, and the built programs are asked"
+
 # WiX's stock dialog set takes exactly two bitmap sizes and no others, and a
 # wrong one is a stretched picture with no error anywhere. The sizes are read
 # out of the BMP headers themselves, two 32-bit integers at bytes 18 and 22,
