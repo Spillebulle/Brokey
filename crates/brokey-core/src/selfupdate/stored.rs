@@ -141,7 +141,12 @@ fn gone_already(setup: &mut Child) -> Option<i32> {
     // 0 is the only answer that means its window is there. Any other comes at
     // once for a process that has none, one that is about to end among them,
     // so that one gets a moment to do it.
-    let until = Instant::now() + if waited == 0 { Duration::ZERO } else { ENDS_WITHIN };
+    let until = Instant::now()
+        + if waited == 0 {
+            Duration::ZERO
+        } else {
+            ENDS_WITHIN
+        };
     loop {
         match setup.try_wait() {
             Ok(Some(status)) => return Some(status.code().unwrap_or(-1)),
