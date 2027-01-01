@@ -16,7 +16,7 @@ interface Props {
   /** small 430, update 560, standard 760, large 1000 × 640; all capped at 92 % of the viewport. */
   size?: DialogSize;
   onClose: () => void;
-  /** A note at the left of the footer in dim ("Saved to ..."). */
+  /** A note at the left of the footer in dim ("Saved to …"). */
   note?: ReactNode;
   /** Buttons at the right of the footer, primary rightmost. */
   actions?: ReactNode;

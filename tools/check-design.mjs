@@ -5,7 +5,9 @@
 //   - no em dash (U+2014) anywhere: the copy rule is a full stop and a new
 //     sentence, and it applies to comments too so one cannot leak into a string;
 //   - no class="web" (or className="web"): this is a desktop application;
-//   - every px size in app.css is a token value or on the fine grid.
+//   - every px size in app.css is a token value or on the fine grid;
+//   - an ellipsis is the single character (U+2026), never three full stops, in
+//     every text of the page and of the Rust side, the setup window included.
 //
 // tokens.css is exempt from all of it: it is a verbatim copy of the house file,
 // the one place a colour is a value, and its comments describe the web scale
@@ -34,6 +36,26 @@ const HEX = /#[0-9a-fA-F]{3,8}\b/g;
 const EM_DASH = "—";
 const WEB_CLASS = /class(?:Name)?\s*=\s*["'`]web["'`]/g;
 const PX = /(-?\d*\.?\d+)px\b/g;
+
+// Three full stops that are text. In TypeScript `...name`, `...(` and `...[`
+// are code; in Rust every `...` outside a comment is inside a string.
+const DOTS_TS = /\.\.\.(?![A-Za-z_([{])/;
+const DOTS_RS = /\.\.\./;
+
+// What is not Brokey's own text: lines other programs print, which Brokey reads
+// or a test plays back, and how a command is written. Nothing else belongs here.
+const DOTS_ALLOWED = new Map([
+  ["frontend/src/mock.ts", "plays back what pacman and paru print"],
+  ["crates/brokey-core/src/transaction/progress.rs", "reads what package managers print"],
+  ["crates/brokey-core/src/transaction/diagnose.rs", "reads what package managers print"],
+  ["crates/brokey-core/src/sources/linux/apt.rs", "reads what apt and dpkg print"],
+  ["crates/brokey-core/src/sources/linux/flatpak.rs", "reads what flatpak prints"],
+  ["crates/brokey-core/tests/apt.rs", "plays back what apt and dpkg print"],
+  ["crates/brokey-core/src/sources/windows/winget/version.rs", "a version made of full stops, in a test"],
+  ["crates/brokey-core/src/selfupdate/release.rs", "GitHub's own answer, in a test"],
+  ["crates/brokey/src/cli.rs", "how a command is written: <source>:<id> ..."],
+  ["crates/brokey/src/commands.rs", "plays back what pacman prints, in a test"],
+]);
 
 function walk(dir, out = []) {
   for (const name of readdirSync(dir)) {
@@ -80,10 +102,26 @@ for (const file of walk(src)) {
   }
 }
 
+const dotsUsed = new Set();
+for (const file of [...walk(src), ...walk(join(root, "crates"))]) {
+  const rust = file.endsWith(".rs");
+  if (!rust && !/\.tsx?$/.test(file)) continue;
+  const name = relative(root, file).replaceAll("\\", "/");
+  readFileSync(file, "utf8").split("\n").forEach((line, i) => {
+    // A whole-line comment is not shown to anybody.
+    if (/^\s*(\/\/|\*|\/\*)/.test(line) || !(rust ? DOTS_RS : DOTS_TS).test(line)) return;
+    if (DOTS_ALLOWED.has(name)) dotsUsed.add(name);
+    else report(file, i + 1, "three full stops; an ellipsis is the single character (U+2026)");
+  });
+}
+for (const name of DOTS_ALLOWED.keys()) {
+  if (!dotsUsed.has(name)) findings.push(`${name}: allowed three full stops, but has none. Take it off the list.`);
+}
+
 if (findings.length > 0) {
   for (const f of findings) console.error(f);
   console.error(`\n${findings.length} design ${findings.length === 1 ? "finding" : "findings"}.`);
   process.exit(1);
 }
 
-console.log("check-design: frontend/src is clean.");
+console.log("check-design: frontend/src is clean, and so are the ellipses in crates.");

@@ -89,11 +89,11 @@ impl Step {
             Self::Ready => "Brokey will be installed for everyone on this machine, so Windows \
                             will ask for permission once."
                 .to_string(),
-            Self::WaitingForBrokey => "Waiting for Brokey to close...".to_string(),
-            Self::WaitingForAnother => "Waiting for another Brokey to close...".to_string(),
-            Self::AskingPermission => "Asking Windows for permission to install...".to_string(),
-            Self::Installing => "Installing...".to_string(),
-            Self::Starting => "Starting the new version...".to_string(),
+            Self::WaitingForBrokey => "Waiting for Brokey to close…".to_string(),
+            Self::WaitingForAnother => "Waiting for another Brokey to close…".to_string(),
+            Self::AskingPermission => "Asking Windows for permission to install…".to_string(),
+            Self::Installing => "Installing…".to_string(),
+            Self::Starting => "Starting the new version…".to_string(),
             Self::Finished => "Done.".to_string(),
             Self::Installed(said) | Self::Failed(said) => said.clone(),
         }

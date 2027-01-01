@@ -322,6 +322,8 @@ These were decided before the first line and are not re-litigated in a fix:
   disabled with that reason in the tooltip. A source is never silently skipped.
 - **Copy rules apply to strings in Rust and TypeScript alike:** British
   spelling, sentence case, full stops in sentences, no em dashes, no emoji,
+  an ellipsis is the single character "…" and never three full stops
+  (`npm run check:design` holds it in both languages),
   says what happens. Errors name what went wrong and what to do.
 - **One theme, three states** (dark / light / system) through `tokens.css`;
   components never read the theme class. A colour that is missing is a token
