@@ -2,6 +2,13 @@
 
 Newest first. Each section is the release's notes, published verbatim.
 
+## 0.1.11
+
+- On Arch, a package built from the AUR no longer blocks a system update. When an update replaces a library such a package was built against, Brokey sees it before it starts, updates the system and builds the package again in the same change, and the confirm step says which package, why, and that it does not work until it is built. This covers every install and update that brings the system up to date, not only Update all.
+- When a package in the way cannot be built again, because the AUR does not have it, its recipe still asks for the old library, or it is held back in pacman.conf, nothing is started, and the message names the package, what it needs and what you can do. Before, the message was only "could not satisfy dependencies".
+- If a build fails after the update, the message says that the system is updated, which package does not work yet and what else uses it. The package stays listed under Updates until it is built.
+- After an update, Brokey names AUR packages whose programs ask for a library that is gone although pacman saw nothing wrong, and lists them under Updates, where Update builds them again.
+
 ## 0.1.10
 
 - A new Startup page lists everything that starts by itself when you sign in or the machine starts. On Windows that is the Run keys, the Startup folders, Store apps, scheduled tasks, services and logon scripts, some of which Task Manager does not show; on Linux, autostart entries, user and system services and timers, and login scripts.
